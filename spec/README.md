@@ -1,7 +1,11 @@
 # HTAP IR 契约 spec
 
-规范拆成两份，分别对应代码的两层：
+规范拆成四份：
 
+- `wire.allium`：dendro-sql 实现的 wire protocol 契约（startup/TLS/cancel/Bind/Execute/
+  txn status/error）；不参与 dendro-ir Rust 类型对齐；
+- `sql-frontend.allium`：dendro-parse/dendro-sql 的 SQL 前端/AST 边界契约；不参与
+  dendro-ir Rust 类型对齐；
 - `logical.allium`：std dialect 逻辑 IR（`Module`/`Function`/`Block`/`Operation`/
   `Attr`/`Type`，以及 `WindowSpec`/`FrameSpec` 的 payload 约定）；
 - `execution.allium`：物理执行契约（`ExecutionPlan`/`Fragment`/`Operator` DAG、
@@ -23,11 +27,15 @@
 cd dendro-ir
 allium check spec/logical.allium
 allium check spec/execution.allium
+allium check spec/wire.allium
+allium check spec/sql-frontend.allium
 allium analyse spec/logical.allium
 allium analyse spec/execution.allium
+allium analyse spec/wire.allium
+allium analyse spec/sql-frontend.allium
 ```
 
-`tests/spec.rs` 断言两份文件零 error/warning、零 analyse findings；
+`tests/spec.rs` 断言四份文件零 error/warning、零 analyse findings；
 `tests/spec_alignment.rs` 断言 spec 实体都有同名 Rust 类型、每个 `ExecOp`
 变体都出现在 execution spec 中。
 

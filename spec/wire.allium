@@ -1,0 +1,88 @@
+-- allium: 3
+-- wire.allium
+--
+-- Ownership: dendro-sql implements the wire protocol; this file is the contract
+-- dendro-ir publishes for that implementation.  It is intentionally separate
+-- from logical/execution IR and is not type-aligned with dendro-ir Rust types.
+
+value WireDialect { kind: pg | mysql }
+value TxnStatus { kind: idle | in_transaction | failed }
+value ResultFormat { kind: text | binary }
+
+entity Startup {
+    dialect: WireDialect
+    user: String
+    database: String
+}
+
+entity SslRequest {
+    dialect: WireDialect
+}
+
+entity CancelRequest {
+    pid: Integer
+    secret: Integer
+}
+
+entity BindRequest {
+    statement: String
+    param_count: Integer
+    result_format: ResultFormat
+}
+
+entity ExecuteRequest {
+    portal: String
+}
+
+entity Portal {
+    statement: String
+    executed: Boolean
+}
+
+entity WireError {
+    code: String
+    message: String
+}
+
+entity ReadyForQuery {
+    status: TxnStatus
+}
+
+rule BindDoesNotExecute {
+    when: bind: BindRequest.created
+    ensures: Portal.created(statement: bind.statement, executed: false)
+}
+
+rule ParseFailureCarriesASqlState {
+    when: error: WireError.created
+    ensures: error.code != ""
+}
+
+rule ReadyForQueryReflectsTransactionState {
+    when: ready: ReadyForQuery.created
+    ensures: ready.status = idle or ready.status = in_transaction or ready.status = failed
+}
+
+open question "Is TLS terminated by dendro-sql, the caller, or both, and how is SSLRequest answered?"
+
+open question "Should Execute(max_rows) emit PortalSuspended and stream DataRow, or stay full-materialized?"
+
+open question "Which SQLSTATEs and diagnostic fields (detail/hint/position) are part of the wire contract?"
+
+open question "Does CancelRequest interrupt the engine, the wire writer, or both?"
+
+entity WireContract {
+    startups: List<Startup>
+    ssl_requests: List<SslRequest>
+    cancels: List<CancelRequest>
+    binds: List<BindRequest>
+    executes: List<ExecuteRequest>
+    portals: List<Portal>
+    errors: List<WireError>
+    ready: List<ReadyForQuery>
+}
+
+rule WireContractTracksBinds {
+    when: contract: WireContract.created
+    ensures: contract.binds.count >= 0
+}

@@ -1,0 +1,65 @@
+-- allium: 3
+-- sql-frontend.allium
+--
+-- Ownership: dendro-parse produces dialect AST; dendro-sql lowers it to plan IR.
+-- This file defines the boundary contract; it is not type-aligned with
+-- dendro-ir Rust types.
+
+value SqlDialect { kind: pg | mysql | sqlite }
+
+entity ParseRequest {
+    dialect: SqlDialect
+    sql: String
+}
+
+entity DialectAst {
+    dialect: SqlDialect
+    statement_count: Integer
+}
+
+entity StatementIr {
+    dialect: SqlDialect
+    read_only: Boolean
+    catalog_version: String
+}
+
+entity AccessDecision {
+    allowed: Boolean
+    reason: String
+}
+
+entity ParseError {
+    code: String
+    position: Integer
+}
+
+rule ParseFailureCarriesAPosition {
+    when: error: ParseError.created
+    ensures: error.position >= 0
+}
+
+rule AccessDecisionIsJustified {
+    when: decision: AccessDecision.created
+    ensures: decision.reason != ""
+}
+
+open question "Which AST/IR version is the stable boundary between dendro-parse and dendro-sql?"
+
+open question "Does dendro-parse own dialect AST normalization, or does dendro-sql own it?"
+
+open question "Which statements may be rejected at parse time vs. execution time?"
+
+open question "How are catalog-dependent decisions (schema/privileges) represented before execution?"
+
+entity FrontendContract {
+    requests: List<ParseRequest>
+    asts: List<DialectAst>
+    statements: List<StatementIr>
+    decisions: List<AccessDecision>
+    errors: List<ParseError>
+}
+
+rule FrontendContractTracksStatements {
+    when: contract: FrontendContract.created
+    ensures: contract.statements.count >= 0
+}

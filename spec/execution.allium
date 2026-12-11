@@ -1811,3 +1811,21 @@ rule RawNodeTermAdvances {
 
 
 
+
+------------------------------------------------------------
+-- 产品边界（未决契约，2026-12-11 review）
+------------------------------------------------------------
+
+open question "Which stack is canonical: dendro-ir's PG codec or dendro-sql pgwire + WireSession?"
+
+open question "Does Bind execute side effects, or is execution deferred to Execute and Sync?"
+
+open question "What is the ReadyForQuery transaction status contract for BEGIN/COMMIT/ROLLBACK and failed transactions?"
+
+open question "Where do cancellation and statement timeouts live: wire layer, session, or operator loop?"
+
+open question "Is TLS terminated by the gateway, the host, or both, and how is SSLRequest negotiated?"
+
+open question "Which component owns durable commit state: WAL, CommitGraph, catalog, or a new engine crate?"
+
+open question "Is the SQL frontend (dendro-parse/dendro-sql) part of this crate's product contract or a separate service boundary?"
