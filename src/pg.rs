@@ -56,6 +56,101 @@ pub fn encode_binary(oid: u32, text: &str) -> Option<Vec<u8>> {
     }
 }
 
+fn decode_numeric(bytes: &[u8]) -> Result<String, String> {
+    if bytes.len() < 8 {
+        return Err(format!("pg: binary numeric header must be 8 bytes, got {}", bytes.len()));
+    }
+    let read_i16 = |offset: usize| i16::from_be_bytes([bytes[offset], bytes[offset + 1]]);
+    let ndigits = read_i16(0);
+    let weight = read_i16(2);
+    let sign = u16::from_be_bytes([bytes[4], bytes[5]]);
+    let dscale = read_i16(6);
+    if ndigits < 0 || weight < -1 || dscale < 0 {
+        return Err("pg: invalid binary numeric header".to_string());
+    }
+    let needed = 8 + 2 * ndigits as usize;
+    if bytes.len() != needed {
+        return Err(format!(
+            "pg: binary numeric expects {needed} bytes, got {}",
+            bytes.len()
+        ));
+    }
+    match sign {
+        0xC000 => return Ok("NaN".to_string()),
+        0xD000 => return Ok("Infinity".to_string()),
+        0xF000 => return Ok("-Infinity".to_string()),
+        0x0000 | 0x4000 => {}
+        other => return Err(format!("pg: unsupported numeric sign {other:#x}")),
+    }
+    let digits: Vec<i16> = (0..ndigits as usize)
+        .map(|index| i16::from_be_bytes([bytes[8 + index * 2], bytes[9 + index * 2]]))
+        .collect();
+    let mut out = String::new();
+    if sign == 0x4000 {
+        out.push('-');
+    }
+    if weight < 0 {
+        out.push('0');
+    } else {
+        for group in 0..=weight as usize {
+            let digit = digits.get(group).copied().unwrap_or(0);
+            if group == 0 {
+                out.push_str(&digit.to_string());
+            } else {
+                out.push_str(&format!("{digit:04}"));
+            }
+        }
+    }
+    if dscale > 0 {
+        let mut fraction = String::new();
+        let mut group = weight as i32 + 1;
+        while fraction.len() < dscale as usize {
+            let digit = if group >= 0 {
+                digits.get(group as usize).copied().unwrap_or(0)
+            } else {
+                0
+            };
+            fraction.push_str(&format!("{digit:04}"));
+            group += 1;
+        }
+        fraction.truncate(dscale as usize);
+        out.push('.');
+        out.push_str(&fraction);
+    }
+    Ok(out)
+}
+
+/// PostgreSQL timestamps count microseconds from 2000-01-01.
+fn format_timestamp(micros: i64, with_tz: bool) -> Result<String, String> {
+    const UNIX_EPOCH_OFFSET: i64 = 946_684_800_000_000;
+    let total = micros
+        .checked_add(UNIX_EPOCH_OFFSET)
+        .ok_or_else(|| "pg: timestamp out of range".to_string())?;
+    let day = 86_400_000_000i64;
+    let mut days = total.div_euclid(day);
+    let mut rem = total.rem_euclid(day);
+    // Howard Hinnant's civil_from_days.
+    days += 719_468;
+    let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
+    let doe = days - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    let secs = rem / 1_000_000;
+    rem %= 1_000_000;
+    let hour = secs / 3600;
+    let minute = (secs % 3600) / 60;
+    let second = secs % 60;
+    Ok(format!(
+        "{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}.{rem:06}{}",
+        if with_tz { "Z" } else { "" }
+    ))
+}
+
 /// Decode one binary-format Bind parameter into its text representation.
 /// `08P01` callers map any `Err` to protocol violation.
 pub fn decode_binary_param(oid: u32, bytes: &[u8]) -> Result<String, String> {
@@ -86,11 +181,58 @@ pub fn decode_binary_param(oid: u32, bytes: &[u8]) -> Result<String, String> {
             }
             Ok(out)
         }
-        OID_TIMESTAMP | OID_TIMESTAMPTZ => {
+        OID_TIMESTAMP => {
             let micros = i64::from_be_bytes(fixed::<8>(bytes, "timestamp")?);
-            Ok(micros.to_string())
+            format_timestamp(micros, false)
         }
+        OID_TIMESTAMPTZ => {
+            let micros = i64::from_be_bytes(fixed::<8>(bytes, "timestamp")?);
+            format_timestamp(micros, true)
+        }
+        OID_UUID => {
+            let bytes = fixed::<16>(bytes, "uuid")?;
+            Ok(format!(
+                "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+            ))
+        }
+        OID_NUMERIC => decode_numeric(bytes),
         other => Err(format!("pg: binary parameter type {other} is not supported")),
+    }
+}
+
+/// Bind one parameter to a scalar value using the statement's parameter OID.
+pub fn bind_value(param: &PgParam, oid: u32) -> Result<crate::scalar::Value, String> {
+    use crate::scalar::Value;
+    fn text_value(oid: u32, text: &str) -> Result<Value, String> {
+        match oid {
+            OID_BOOL => match text {
+                "t" | "true" | "1" => Ok(Value::Bool(true)),
+                "f" | "false" | "0" => Ok(Value::Bool(false)),
+                _ => Err(format!("pg: invalid bool parameter `{text}`")),
+            },
+            OID_INT2 | OID_INT4 | OID_INT8 => text
+                .parse::<i64>()
+                .map(Value::Int)
+                .map_err(|_| format!("pg: invalid integer parameter `{text}`")),
+            OID_FLOAT4 | OID_FLOAT8 => text
+                .parse::<f64>()
+                .map(Value::Float)
+                .map_err(|_| format!("pg: invalid float parameter `{text}`")),
+            _ => Ok(Value::Text(text.to_string())),
+        }
+    }
+    match param {
+        PgParam::Null => Ok(Value::Null),
+        PgParam::Text(text) => text_value(oid, text),
+        PgParam::Binary(bytes) => {
+            if oid == 0 {
+                return Err("pg: binary parameter type OID is unspecified".to_string());
+            }
+            let text = decode_binary_param(oid, bytes)?;
+            text_value(oid, &text)
+        }
     }
 }
 
@@ -146,6 +288,7 @@ pub enum PgMessage {
     Parse {
         name: String,
         sql: String,
+        param_oids: Vec<u32>,
     },
     Bind {
         portal: String,
@@ -323,8 +466,15 @@ pub fn decode_frontend(bytes: &[u8]) -> Result<(PgMessage, usize), String> {
             let name = read_cstr(payload, &mut cursor)?;
             let sql = read_cstr(payload, &mut cursor)?;
             let count = read_i16(payload, &mut cursor)?.max(0) as usize;
-            let _ = take(payload, &mut cursor, count * 4)?;
-            PgMessage::Parse { name, sql }
+            let mut param_oids = Vec::with_capacity(count);
+            for _ in 0..count {
+                param_oids.push(read_i32(payload, &mut cursor)? as u32);
+            }
+            PgMessage::Parse {
+                name,
+                sql,
+                param_oids,
+            }
         }
         'B' => {
             let portal = read_cstr(payload, &mut cursor)?;
@@ -459,11 +609,18 @@ pub fn encode_frontend(message: &PgMessage) -> Vec<u8> {
             push_cstr(&mut payload, sql);
             tagged(b'Q', payload)
         }
-        PgMessage::Parse { name, sql } => {
+        PgMessage::Parse {
+            name,
+            sql,
+            param_oids,
+        } => {
             let mut payload = Vec::new();
             push_cstr(&mut payload, name);
             push_cstr(&mut payload, sql);
-            push_i16(&mut payload, 0);
+            push_i16(&mut payload, param_oids.len() as i16);
+            for oid in param_oids {
+                push_i32(&mut payload, *oid as i32);
+            }
             tagged(b'P', payload)
         }
         PgMessage::Bind {
@@ -752,6 +909,16 @@ pub fn decode_backend(bytes: &[u8]) -> Result<(PgBackend, usize), String> {
 /// Host hook for the gateway: SQL text to fields and text rows.
 pub trait PgHandler {
     fn execute(&mut self, sql: &str) -> Result<(Vec<PgField>, PgRows), String>;
+
+    /// Extended-protocol execution.  Hosts that understand bound parameters
+    /// override this; the default keeps the pair with `execute`.
+    fn execute_params(
+        &mut self,
+        sql: &str,
+        _params: &[crate::scalar::Value],
+    ) -> Result<(Vec<PgField>, PgRows), String> {
+        self.execute(sql)
+    }
 }
 
 /// Blocking gateway loop for one connection; TCP/TLS is provided by the host.
@@ -954,7 +1121,27 @@ pub fn serve_connection_auth<S: std::io::Read + std::io::Write, H: PgHandler>(
             }
         }
         let terminate = matches!(message, PgMessage::Terminate);
-        for backend in session.handle(message) {
+        let responses = session.handle(message);
+        let bind_complete = responses
+            .iter()
+            .any(|backend| matches!(backend, PgBackend::BindComplete));
+        if bind_complete {
+            if let Some((sql, params)) = session.take_bind() {
+                match handler.execute_params(&sql, &params) {
+                    Ok((fields, rows)) => session.set_result(fields, rows),
+                    Err(error) => {
+                        let backend = PgBackend::Error {
+                            code: SqlState::from_message(&error).code().into(),
+                            message: error,
+                        };
+                        stream
+                            .write_all(&encode_backend(&backend))
+                            .map_err(|error| error.to_string())?;
+                    }
+                }
+            }
+        }
+        for backend in responses {
             stream
                 .write_all(&encode_backend(&backend))
                 .map_err(|error| error.to_string())?;
@@ -979,11 +1166,17 @@ pub struct PgSession {
     portals: BTreeMap<String, Portal>,
     fields: Vec<PgField>,
     rows: Vec<Vec<Option<String>>>,
+    last_bind: Option<(String, Vec<crate::scalar::Value>)>,
 }
 
 impl PgSession {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Take the SQL text and bound values from the last successful Bind.
+    pub fn take_bind(&mut self) -> Option<(String, Vec<crate::scalar::Value>)> {
+        self.last_bind.take()
     }
 
     /// Configure the result set returned by Query/Execute.
@@ -1037,8 +1230,15 @@ impl PgSession {
                 out.push(PgBackend::ReadyForQuery(b'I'));
                 out
             }
-            PgMessage::Parse { name, sql } => {
+            PgMessage::Parse {
+                name,
+                sql,
+                param_oids,
+            } => {
                 let statement = self.protocol.prepare(sql);
+                if !param_oids.is_empty() {
+                    self.protocol.set_param_oids(statement.id, param_oids);
+                }
                 self.statements.insert(name, statement.id);
                 vec![PgBackend::ParseComplete]
             }
@@ -1054,9 +1254,32 @@ impl PgSession {
                         message: format!("unknown statement {statement}"),
                     }];
                 };
-                let nulls = vec![crate::scalar::Value::Null; params.len()];
-                match self.protocol.execute(id, &nulls, Vec::new()) {
+                let oids = self
+                    .protocol
+                    .statement(id)
+                    .map(|statement| statement.param_oids.clone())
+                    .unwrap_or_default();
+                let mut values = Vec::with_capacity(params.len());
+                for (index, param) in params.iter().enumerate() {
+                    let oid = oids.get(index).copied().unwrap_or(0);
+                    match bind_value(param, oid) {
+                        Ok(value) => values.push(value),
+                        Err(error) => {
+                            return vec![PgBackend::Error {
+                                code: SqlState::ProtocolViolation.code().into(),
+                                message: error,
+                            }]
+                        }
+                    }
+                }
+                let sql = self
+                    .protocol
+                    .statement(id)
+                    .map(|statement| statement.sql.clone())
+                    .unwrap_or_default();
+                match self.protocol.execute(id, &values, Vec::new()) {
                     Ok(_) => {
+                        self.last_bind = Some((sql, values));
                         self.portals.insert(
                             portal,
                             Portal {

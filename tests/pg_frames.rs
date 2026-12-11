@@ -22,6 +22,7 @@ fn every_supported_frontend_message_roundtrips() {
     roundtrip(PgMessage::Parse {
         name: "s1".into(),
         sql: "select $1".into(),
+        param_oids: vec![20],
     });
     roundtrip(PgMessage::Bind {
         portal: "p1".into(),
@@ -54,9 +55,10 @@ fn startup_then_extended_query_reaches_command_complete() {
     );
     assert_eq!(
         session.handle(PgMessage::Parse {
-            name: "s1".into(),
-            sql: "select $1".into(),
-        }),
+        name: "s1".into(),
+        sql: "select $1".into(),
+        param_oids: vec![],
+    }),
         vec![PgBackend::ParseComplete]
     );
     assert_eq!(

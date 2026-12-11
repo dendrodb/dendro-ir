@@ -2,8 +2,9 @@
 
 use dendro_ir::meta::SqlType;
 use dendro_ir::pg::{
-    decode_binary_param, oid_for, PgBackend, PgField, PgMessage, PgParam, PgSession, OID_BOOL,
+    bind_value, decode_binary_param, oid_for, PgBackend, PgField, PgMessage, PgParam, PgSession, OID_BOOL,
     OID_BYTEA, OID_FLOAT4, OID_FLOAT8, OID_INT4, OID_INT8, OID_TEXT, OID_TIMESTAMP,
+    OID_TIMESTAMPTZ,
 };
 
 #[test]
@@ -27,6 +28,7 @@ fn describe_close_and_flush_follow_the_extended_protocol() {
     session.handle(PgMessage::Parse {
         name: "s1".into(),
         sql: "select $1".into(),
+        param_oids: vec![],
     });
 
     let described = session.handle(PgMessage::Describe {
@@ -88,6 +90,7 @@ fn binary_result_format_returns_network_order_values() {
     session.handle(PgMessage::Parse {
         name: "s".into(),
         sql: "select 1".into(),
+        param_oids: vec![],
     });
     session.handle(PgMessage::Bind {
         portal: "p".into(),
@@ -161,7 +164,7 @@ fn binary_parameter_decoding_covers_core_types() {
     );
     assert_eq!(
         decode_binary_param(OID_TIMESTAMP, &1_700_000_000_000_000i64.to_be_bytes()).unwrap(),
-        "1700000000000000"
+        "2053-11-13T22:13:20.000000"
     );
     assert_eq!(
         decode_binary_param(OID_TEXT, b"hello").unwrap(),
@@ -194,4 +197,101 @@ fn unknown_statement_describe_returns_an_error() {
         name: "missing".into(),
     });
     assert!(matches!(out[0], PgBackend::Error { .. }));
+}
+
+#[test]
+fn bind_value_maps_text_and_binary_parameters_by_oid() {
+    use dendro_ir::scalar::Value;
+    assert_eq!(
+        bind_value(&PgParam::Text("42".into()), OID_INT4).unwrap(),
+        Value::Int(42)
+    );
+    assert_eq!(
+        bind_value(&PgParam::Binary(42i32.to_be_bytes().to_vec()), OID_INT4).unwrap(),
+        Value::Int(42)
+    );
+    assert_eq!(
+        bind_value(&PgParam::Text("t".into()), OID_BOOL).unwrap(),
+        Value::Bool(true)
+    );
+    assert_eq!(bind_value(&PgParam::Null, OID_INT8).unwrap(), Value::Null);
+    assert_eq!(
+        bind_value(&PgParam::Binary(0i64.to_be_bytes().to_vec()), OID_TIMESTAMPTZ).unwrap(),
+        Value::Text("2000-01-01T00:00:00.000000Z".into())
+    );
+    assert!(
+        bind_value(&PgParam::Text("not-a-number".into()), OID_INT8).is_err(),
+        "invalid integer text must fail"
+    );
+    assert!(
+        bind_value(&PgParam::Binary(vec![1, 2, 3]), OID_INT4).is_err(),
+        "binary int4 must be 4 bytes"
+    );
+    assert!(
+        bind_value(&PgParam::Binary(vec![1]), 0).is_err(),
+        "binary parameters need a declared OID"
+    );
+}
+
+#[test]
+fn session_bind_uses_parse_parameter_oids() {
+    let mut session = PgSession::new();
+    assert_eq!(
+        session.handle(PgMessage::Parse {
+            name: "s1".into(),
+            sql: "select $1".into(),
+            param_oids: vec![OID_INT4],
+        }),
+        vec![PgBackend::ParseComplete]
+    );
+    assert_eq!(
+        session.handle(PgMessage::Bind {
+            portal: "p1".into(),
+            statement: "s1".into(),
+            params: vec![PgParam::Binary(7i32.to_be_bytes().to_vec())],
+            result_format: 0,
+        }),
+        vec![PgBackend::BindComplete]
+    );
+
+    // A wrong binary length is a protocol violation.
+    let bad = session.handle(PgMessage::Bind {
+        portal: "p2".into(),
+        statement: "s1".into(),
+        params: vec![PgParam::Binary(vec![1, 2, 3])],
+        result_format: 0,
+    });
+    match &bad[0] {
+        PgBackend::Error { code, .. } => assert_eq!(code, "08P01"),
+        other => panic!("expected 08P01, got {other:?}"),
+    }
+}
+
+#[test]
+fn binary_numeric_uuid_and_timestamptz_decode_to_text() {
+    // 123.45: ndigits=2, weight=0, sign=0, dscale=2, digits [123, 4500].
+    let mut numeric = Vec::new();
+    numeric.extend(2i16.to_be_bytes());
+    numeric.extend(0i16.to_be_bytes());
+    numeric.extend(0u16.to_be_bytes());
+    numeric.extend(2i16.to_be_bytes());
+    numeric.extend(123i16.to_be_bytes());
+    numeric.extend(4500i16.to_be_bytes());
+    assert_eq!(
+        decode_binary_param(dendro_ir::pg::OID_NUMERIC, &numeric).unwrap(),
+        "123.45"
+    );
+
+    let mut uuid = [0u8; 16];
+    uuid[0] = 0x12;
+    uuid[15] = 0x34;
+    assert_eq!(
+        decode_binary_param(dendro_ir::pg::OID_UUID, &uuid).unwrap(),
+        "12000000-0000-0000-0000-000000000034"
+    );
+
+    assert_eq!(
+        decode_binary_param(dendro_ir::pg::OID_TIMESTAMPTZ, &0i64.to_be_bytes()).unwrap(),
+        "2000-01-01T00:00:00.000000Z"
+    );
 }

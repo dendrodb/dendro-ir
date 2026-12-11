@@ -7,7 +7,7 @@ use dendro_ir::auth::AuthStore;
 use dendro_ir::crypto::{base64_decode, base64_encode, hmac_sha256, pbkdf2_sha256, sha256};
 use dendro_ir::pg::{
     decode_backend, encode_frontend, serve_connection, serve_connection_auth, PgBackend,
-    PgField, PgHandler, PgMessage,
+    PgField, PgHandler, PgMessage, PgParam, OID_INT4,
 };
 
 struct Echo;
@@ -146,5 +146,81 @@ fn invalid_parameter_format_returns_08p01() {
         }
         other => panic!("expected Error, got {other:?}"),
     }
+    server.join().expect("server");
+}
+
+struct ParamEcho;
+
+impl PgHandler for ParamEcho {
+    fn execute(&mut self, sql: &str) -> Result<(Vec<PgField>, Vec<Vec<Option<String>>>), String> {
+        Ok((vec![PgField::text("q")], vec![vec![Some(sql.into())]]))
+    }
+
+    fn execute_params(
+        &mut self,
+        _sql: &str,
+        params: &[dendro_ir::scalar::Value],
+    ) -> Result<(Vec<PgField>, Vec<Vec<Option<String>>>), String> {
+        Ok((
+            vec![PgField::text("p")],
+            vec![params.iter().map(|value| Some(format!("{value:?}"))).collect()],
+        ))
+    }
+}
+
+#[test]
+fn extended_protocol_passes_bound_values_to_the_host() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        serve_connection(&mut stream, &mut ParamEcho).expect("serve");
+    });
+
+    let mut client = TcpStream::connect(addr).expect("connect");
+    client
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .expect("timeout");
+    client
+        .write_all(&encode_frontend(&PgMessage::Startup {
+            user: "alice".into(),
+            database: "app".into(),
+        }))
+        .expect("startup");
+    assert_eq!(read_backend(&mut client), PgBackend::AuthenticationOk);
+    assert!(matches!(read_backend(&mut client), PgBackend::ParameterStatus { .. }));
+    assert_eq!(read_backend(&mut client), PgBackend::ReadyForQuery(b'I'));
+
+    client
+        .write_all(&encode_frontend(&PgMessage::Parse {
+            name: "s".into(),
+            sql: "select $1".into(),
+            param_oids: vec![OID_INT4],
+        }))
+        .expect("parse");
+    assert_eq!(read_backend(&mut client), PgBackend::ParseComplete);
+    client
+        .write_all(&encode_frontend(&PgMessage::Bind {
+            portal: "p".into(),
+            statement: "s".into(),
+            params: vec![PgParam::Binary(42i32.to_be_bytes().to_vec())],
+            result_format: 0,
+        }))
+        .expect("bind");
+    assert_eq!(read_backend(&mut client), PgBackend::BindComplete);
+    client
+        .write_all(&encode_frontend(&PgMessage::Execute {
+            portal: "p".into(),
+            max_rows: 0,
+        }))
+        .expect("execute");
+    assert_eq!(
+        read_backend(&mut client),
+        PgBackend::DataRow(vec![Some("Int(42)".into())])
+    );
+    assert!(matches!(read_backend(&mut client), PgBackend::CommandComplete(_)));
+    client
+        .write_all(&encode_frontend(&PgMessage::Terminate))
+        .expect("terminate");
     server.join().expect("server");
 }

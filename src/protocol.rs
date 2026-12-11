@@ -11,6 +11,8 @@ pub struct PreparedStatement {
     pub id: u64,
     pub sql: String,
     pub param_count: usize,
+    /// Parameter type OIDs supplied by Parse (0 = unspecified).
+    pub param_oids: Vec<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -67,6 +69,7 @@ impl ProtocolSession {
             id: self.next_id,
             param_count,
             sql,
+            param_oids: Vec::new(),
         };
         self.prepared.insert(statement.id, statement.clone());
         statement
@@ -74,6 +77,13 @@ impl ProtocolSession {
 
     pub fn statement(&self, id: u64) -> Option<&PreparedStatement> {
         self.prepared.get(&id)
+    }
+
+    /// Record the parameter type OIDs supplied by Parse.
+    pub fn set_param_oids(&mut self, id: u64, oids: Vec<u32>) {
+        if let Some(statement) = self.prepared.get_mut(&id) {
+            statement.param_oids = oids;
+        }
     }
 
     /// Bind parameters (validated by count) and return a cursor over `rows`.
