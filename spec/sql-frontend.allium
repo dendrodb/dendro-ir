@@ -1,7 +1,7 @@
 -- allium: 3
 -- sql-frontend.allium
 --
--- Ownership: dendro-parse produces dialect AST; dendro-sql lowers it to plan IR.
+-- Ownership: dendro-parse produces dialect AST; dendro-gate lowers it to plan IR.
 -- This file defines the boundary contract; it is not type-aligned with
 -- dendro-ir Rust types.
 
@@ -37,13 +37,13 @@ entity ParseError {
 
 entity Roundtrip {
     level: RoundtripLevel
-    input_sql: String
-    output_sql: String
+    canonical_input: String
+    canonical_output: String
 }
 
-rule Level1RoundtripIsExact {
+rule Level1RoundtripIsCanonicalExact {
     when: roundtrip: Roundtrip.created
-    ensures: roundtrip.level != exact or roundtrip.output_sql = roundtrip.input_sql
+    ensures: roundtrip.level != exact or roundtrip.canonical_output = roundtrip.canonical_input
 }
 
 rule ParseFailureCarriesAPosition {
@@ -56,9 +56,9 @@ rule AccessDecisionIsJustified {
     ensures: decision.reason != ""
 }
 
-open question "Which AST/IR version is the stable boundary between dendro-parse and dendro-sql?"
+open question "Which AST/IR version is the stable boundary between dendro-parse and dendro-gate?"
 
-open question "Does dendro-parse own dialect AST normalization, or does dendro-sql own it?"
+open question "Does dendro-parse own dialect AST normalization, or does dendro-gate own it?"
 
 open question "Which statements may be rejected at parse time vs. execution time?"
 
@@ -79,5 +79,6 @@ rule FrontendContractTracksStatements {
 }
 
 -- sqlite/ (C and Rust rewrite) is a parse-related library/oracle, not part of
--- the dendro-sql wire boundary.
-open question "Does Level 1 exactness include byte-identical whitespace and comments for untouched statements?"
+-- the dendro-gate wire boundary.
+-- Level 1 compares canonical SQL: whitespace/comments are normalized before the
+-- equality check; untouched statements may still replay their original text.
