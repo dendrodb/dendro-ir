@@ -103,3 +103,43 @@ rule WireContractTracksBinds {
     when: contract: WireContract.created
     ensures: contract.binds.count >= 0
 }
+
+-- MySQL v10 wire contract (dendro-mywire).
+value MysqlCommandKind { kind: query | ping | quit | initialize_db | prepare }
+
+entity MysqlGreeting {
+    protocol: Integer
+    server_version: String
+}
+
+entity MysqlHandshake {
+    user: String
+    plugin: String
+}
+
+entity MysqlCommand {
+    kind: MysqlCommandKind
+}
+
+entity MysqlContract {
+    greetings: List<MysqlGreeting>
+    handshakes: List<MysqlHandshake>
+    commands: List<MysqlCommand>
+}
+
+rule MysqlGreetingIsV10 {
+    when: greeting: MysqlGreeting.created
+    ensures: greeting.protocol = 10
+}
+
+rule MysqlHandshakeCarriesAUser {
+    when: handshake: MysqlHandshake.created
+    ensures: handshake.user != ""
+}
+
+rule MysqlContractTracksCommands {
+    when: contract: MysqlContract.created
+    ensures: contract.commands.count >= 0
+}
+
+open question "Should MySQL wire support TLS/SSLRequest and COM_STMT_PREPARE, or stay explicit unsupported?"
