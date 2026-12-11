@@ -121,9 +121,10 @@
     Rust 类型对齐（实现类型在 dendro-gate/dendro-parse）。
 
 - [ ] **S4 wire 未决契约收口**
-  - 证据：`spec/wire.allium` 的 open questions：TLS 终止边界、PortalSuspended/流式、
-    SQLSTATE/diagnostic 字段、Cancel 的打断层级。
-  - 验收：每条 open question 落成 ADR + 明确规则，并删除 open question。
+  - 进展（2026-12-12）：PortalSuspended 已收口——Execute(max_rows>0) 发送 `'s'`、
+    portal 游标续传；spec 已删除该 open question 并新增 Execute/Portal 规则。
+  - 剩余 open questions：TLS 终止边界、SQLSTATE/diagnostic 字段、Cancel 的打断层级。
+  - 验收：剩余每条 open question 落成 ADR + 明确规则，并删除 open question。
 
 - [ ] **S5 执行/引擎 host 契约**
   - 证据：`spec/execution.allium` 描述 plan 契约，但产品需要明确“谁实现 Runtime/存储/
