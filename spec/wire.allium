@@ -119,6 +119,7 @@ value MysqlCommandKind { kind: query | ping | quit | initialize_db | prepare | e
 entity MysqlGreeting {
     protocol: Integer
     server_version: String
+    tls: Boolean
 }
 
 entity MysqlHandshake {
@@ -148,6 +149,11 @@ rule MysqlGreetingIsV10 {
     ensures: greeting.protocol = 10
 }
 
+rule MysqlTlsCapabilityIsExplicit {
+    when: greeting: MysqlGreeting.created
+    ensures: greeting.tls = true or greeting.tls = false
+}
+
 rule MysqlHandshakeCarriesAUser {
     when: handshake: MysqlHandshake.created
     ensures: handshake.user != ""
@@ -164,5 +170,7 @@ rule MysqlPreparedIdIsPositive {
 }
 
 -- 2026-12-12: COM_STMT_PREPARE/EXECUTE/CLOSE/RESET baseline implemented;
+-- optional TLS implemented (CLIENT_SSL advertised + SSLRequest triggers an
+-- immediate in-place TLS upgrade, no textual answer byte).
 -- COM_STMT_SEND_LONG_DATA and COM_STMT_FETCH remain explicit unsupported.
-open question "Should MySQL wire add TLS/SSLRequest, COM_STMT_SEND_LONG_DATA and COM_STMT_FETCH?"
+open question "Should MySQL wire add COM_STMT_SEND_LONG_DATA and COM_STMT_FETCH in v1?"

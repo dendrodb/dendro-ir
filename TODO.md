@@ -123,8 +123,9 @@
 - [ ] **S4 wire 未决契约收口**
   - 进展（2026-12-12）：PortalSuspended 已收口——Execute(max_rows>0) 发送 `'s'`、
     portal 游标续传；spec 已删除该 open question 并新增 Execute/Portal 规则。
-  - TLS 已收口（2026-12-12）：gateway 配置 rustls 时 SSLRequest→'S' 并原地升级，
-    未配置时→'N' 明文；GSSENC 仍 'N'。
+  - TLS 已收口（2026-12-12）：PG 配置 rustls 时 SSLRequest→'S' 原地升级；
+    MySQL 配置 TLS 时宣告 CLIENT_SSL，SSLRequest 后立即原地升级。未配置时
+    分别保持 'N'/ERR 1043。GSSENC 仍 'N'。
   - 剩余 open questions：SQLSTATE/diagnostic 字段、Cancel 的打断层级。
   - 验收：剩余每条 open question 落成 ADR + 明确规则，并删除 open question。
 
