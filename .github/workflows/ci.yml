@@ -16,6 +16,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y llvm
           sudo ln -sf "$(ls /usr/bin/llvm-tblgen-* | head -n1)" /usr/local/bin/llvm-tblgen
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
       - name: Vendor manifest
         run: bash scripts/check-vendor.sh
       - name: Tests
