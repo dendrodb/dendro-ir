@@ -1,7 +1,7 @@
 -- allium: 3
 -- wire.allium
 --
--- Ownership: dendro-sql implements the wire protocol; this file is the contract
+-- Ownership: dendro-gate implements the wire protocol; this file is the contract
 -- dendro-ir publishes for that implementation.  It is intentionally separate
 -- from logical/execution IR and is not type-aligned with dendro-ir Rust types.
 
@@ -44,6 +44,8 @@ entity WireError {
     message: String
 }
 
+-- Responses may be buffered until Flush/Sync; Sync also clears the
+-- "ignore until Sync" error state before emitting ReadyForQuery.
 entity ReadyForQuery {
     status: TxnStatus
 }
@@ -63,7 +65,7 @@ rule ReadyForQueryReflectsTransactionState {
     ensures: ready.status = idle or ready.status = in_transaction or ready.status = failed
 }
 
-open question "Is TLS terminated by dendro-sql, the caller, or both, and how is SSLRequest answered?"
+open question "Is TLS terminated by dendro-gate, the caller, or both, and how is SSLRequest answered?"
 
 open question "Should Execute(max_rows) emit PortalSuspended and stream DataRow, or stay full-materialized?"
 
