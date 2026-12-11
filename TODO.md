@@ -136,9 +136,13 @@
   - 验收：定义 canonical engine 与 spec 的边界（host-owned 或 crate-owned），并写入 ADR。
 
 - [ ] **S6 跨仓版本/兼容契约**
-  - 证据：`dendro-gate` 钉 dendro-ir `fc5f852`（落后 142 commits）、dendro-parse 钉旧 rev；
+  - 证据：`dendro-gate`、`dendro-parse` 均钉 dendro-ir `fc5f852`（落后 142+ commits）；
     无 AST/IR wire 版本号与兼容矩阵。
-  - 验收：AST/IR/wire 版本字段 + 三方 rev 对齐 + conformance 矩阵。
+  - 升级试验（2026-12-12）：`dendro-parse` 改用 `788e813` 后编译仅需补
+    `TableDef.constraints`，但 lowering 验证失败——新 IR 已是关系算子模型，
+    `std.column`/`std.binary`/`std.cte` 已删除。结论：rev 对齐须伴随
+    AST→IR 关系算子映射与 lowering 迁移，不能只改 pin。
+  - 验收：AST/IR/wire 版本字段 + 三方 rev 对齐 + conformance 矩阵 + lowering 迁移完成。
 
 - [ ] **S7 文档状态校准**
   - 证据：`spec/README.md` 曾称“剩余差距不在 spec”；现已补 wire/frontend 两份契约，
