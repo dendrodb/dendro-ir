@@ -228,3 +228,7 @@ rule MysqlPreparedIdIsPositive {
 -- are supported; DECIMAL result columns, unsigned BIGINT beyond i64 and
 -- FOR_UPDATE/SCROLLABLE cursors remain explicit unsupported.
 open question "Should MySQL wire add DECIMAL result columns and FOR_UPDATE/SCROLLABLE cursors in v1?"
+
+-- COPY, LISTEN, UNLISTEN and NOTIFY are outside the v1 wire surface: the PG
+-- gateway rejects them with SQLSTATE 0A000 before calling the engine.
+open question "Should COPY and LISTEN/NOTIFY enter the v1 contract, or stay explicit 0A000 rejects?"
