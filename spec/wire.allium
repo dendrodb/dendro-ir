@@ -142,12 +142,22 @@ entity MysqlLongData {
     param_id: Integer
 }
 
+value MysqlCursorStatus { kind: none | exists | last_row_sent }
+
+entity MysqlCursor {
+    stmt_id: Integer
+    fetched: Integer
+    total: Integer
+    status: MysqlCursorStatus
+}
+
 entity MysqlContract {
     greetings: List<MysqlGreeting>
     handshakes: List<MysqlHandshake>
     commands: List<MysqlCommand>
     prepared: List<MysqlPreparedStatement>
     long_data: List<MysqlLongData>
+    cursors: List<MysqlCursor>
 }
 
 rule MysqlGreetingIsV10 {
@@ -170,6 +180,11 @@ rule MysqlContractTracksCommands {
     ensures: contract.commands.count >= 0
 }
 
+rule MysqlCursorFetchedStaysInRange {
+    when: cursor: MysqlCursor.created
+    ensures: cursor.fetched >= 0 and cursor.fetched <= cursor.total
+}
+
 rule MysqlLongDataTargetsAValidParam {
     when: data: MysqlLongData.created
     ensures: data.stmt_id >= 1 and data.param_id >= 0
@@ -184,6 +199,8 @@ rule MysqlPreparedIdIsPositive {
 -- optional TLS implemented (CLIENT_SSL advertised + SSLRequest triggers an
 -- immediate in-place TLS upgrade, no textual answer byte).
 -- 2026-12-12: COM_STMT_SEND_LONG_DATA implemented (chunked buffers, EXECUTE
--- skips long-data values, buffers consumed once). COM_STMT_FETCH/cursors and
--- TINY/MEDIUM/LONG_BLOB long-data types remain explicit unsupported.
-open question "Should MySQL wire add COM_STMT_FETCH/cursors and the BLOB long-data variants in v1?"
+-- skips long-data values, buffers consumed once). COM_STMT_FETCH cursor
+-- baseline implemented (metadata-only EXECUTE, CURSOR_EXISTS/LAST_ROW_SENT).
+-- TINY/MEDIUM/LONG_BLOB, DECIMAL/NEWDECIMAL, FOR_UPDATE/SCROLLABLE cursors
+-- remain explicit unsupported.
+open question "Should MySQL wire add BLOB variants, DECIMAL params and FOR_UPDATE/SCROLLABLE cursors in v1?"
