@@ -105,7 +105,7 @@ rule WireContractTracksBinds {
 }
 
 -- MySQL v10 wire contract (dendro-mywire).
-value MysqlCommandKind { kind: query | ping | quit | initialize_db | prepare }
+value MysqlCommandKind { kind: query | ping | quit | initialize_db | prepare | execute | close | reset | send_long_data }
 
 entity MysqlGreeting {
     protocol: Integer
@@ -121,10 +121,17 @@ entity MysqlCommand {
     kind: MysqlCommandKind
 }
 
+entity MysqlPreparedStatement {
+    stmt_id: Integer
+    param_count: Integer
+    column_count: Integer
+}
+
 entity MysqlContract {
     greetings: List<MysqlGreeting>
     handshakes: List<MysqlHandshake>
     commands: List<MysqlCommand>
+    prepared: List<MysqlPreparedStatement>
 }
 
 rule MysqlGreetingIsV10 {
@@ -142,4 +149,11 @@ rule MysqlContractTracksCommands {
     ensures: contract.commands.count >= 0
 }
 
-open question "Should MySQL wire support TLS/SSLRequest and COM_STMT_PREPARE, or stay explicit unsupported?"
+rule MysqlPreparedIdIsPositive {
+    when: stmt: MysqlPreparedStatement.created
+    ensures: stmt.stmt_id >= 1
+}
+
+-- 2026-12-12: COM_STMT_PREPARE/EXECUTE/CLOSE/RESET baseline implemented;
+-- COM_STMT_SEND_LONG_DATA and COM_STMT_FETCH remain explicit unsupported.
+open question "Should MySQL wire add TLS/SSLRequest, COM_STMT_SEND_LONG_DATA and COM_STMT_FETCH?"
