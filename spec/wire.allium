@@ -167,7 +167,7 @@ rule WireContractTracksBinds {
 }
 
 -- MySQL v10 wire contract (dendro-mywire).
-value MysqlCommandKind { kind: query | ping | quit | initialize_db | prepare | execute | close | reset | send_long_data | reset_connection }
+value MysqlCommandKind { kind: query | ping | quit | initialize_db | prepare | execute | close | reset | send_long_data | reset_connection | change_user }
 
 entity MysqlGreeting {
     protocol: Integer
@@ -248,6 +248,8 @@ rule MysqlPreparedIdIsPositive {
     ensures: stmt.stmt_id >= 1
 }
 
+-- COM_CHANGE_USER (2026-12-12): not supported in v1; the gateway answers
+-- ERR 1235/42000 (ER_NOT_SUPPORTED_YET) instead of 1047 unknown command.
 -- COM_RESET_CONNECTION (2026-12-12): closes every prepared statement in the
 -- connection, forwards a session reset to the engine (variables/temp objects
 -- cleared, open transaction rolled back) and answers OK. stmt ids are not
