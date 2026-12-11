@@ -95,6 +95,31 @@
     DistinctOnHasKeys、JsonGetTakesDocumentAndPath；负例测试绑定 missing region / missing sets。
   - 证据：`spec/logical.allium`、`tests/a4_std_surface.rs`、`allium check/analyse` findings 为空。
 
+## 再 review 新增（2026-12-11，TODO 收口后）
+
+- [ ] **A10 — Arrow 执行器与标量 VM 的语义不对齐**
+  - 现状：Arrow 路径对 outer join 仍委托 host runtime；`RecursiveCte`、`DistinctOn`
+    返回显式 “not implemented”；JSON/Array 列式不支持。
+  - 影响：同一 `ExecutionPlan` 在两个执行器下能力不一致，host 很容易误以为已支持。
+  - 方向：定义 Arrow 执行器的最小语义清单（或统一为 host-only 路径），对缺口显式报错
+    并纳入 capability/文档；新增双执行器 parity 测试。
+  - 验收：每个新增 ExecOp 在两个执行器上要么语义一致，要么有显式 unsupported 测试。
+
+- [ ] **A11 — wire ↔ plan 的参数元数据边界缺失**
+  - 现状：PG `Parse` 丢弃参数 OID，`Bind` 参数未注入 `protocol.execute`（仍用 NULL）；
+    `PgParam` 已保留 binary 原始字节但没有类型驱动的解码链路。
+  - 影响：参数化查询在网关上不可执行，binary 参数能力停留在解码层。
+  - 方向：把 statement 参数 OID 纳入会话状态，定义 `PgParam + OID -> Value` 的桥，
+    与 IR 的参数槽（`ScalarStep::Param`）对齐。
+  - 验收：参数化 SELECT/DML 的端到端测试；binary int/timestamp 参数实际参与执行。
+
+- [ ] **A12 — DML RETURNING 的 token/relation 双形态未统一**
+  - 现状：`std.returning` 只按 relation 投影；DML token 走 `SinkKind::Returning`/
+    `DmlKind::Returning`，两条路径没有统一契约。
+  - 影响：RETURNING 的 lowering、执行与 spec 容易分叉。
+  - 方向：明确 token 是 relation 的子类型还是独立值，并在 execution spec 固化。
+  - 验收：DML+RETURNING 的 lowering/VM/host 测试与 spec 条目。
+
 ## 本轮验证记录（2026-12-11）
 
 ```text
