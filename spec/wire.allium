@@ -32,11 +32,14 @@ entity BindRequest {
 
 entity ExecuteRequest {
     portal: String
+    max_rows: Integer
 }
 
 entity Portal {
     statement: String
     executed: Boolean
+    next_row: Integer
+    total_rows: Integer
 }
 
 entity WireError {
@@ -55,6 +58,16 @@ rule BindDoesNotExecute {
     ensures: Portal.created(statement: bind.statement, executed: false)
 }
 
+rule ExecuteRowLimitIsNonNegative {
+    when: request: ExecuteRequest.created
+    ensures: request.max_rows >= 0
+}
+
+rule PortalCursorStaysInRange {
+    when: portal: Portal.created
+    ensures: portal.next_row >= 0 and portal.next_row <= portal.total_rows
+}
+
 rule ParseFailureCarriesASqlState {
     when: error: WireError.created
     ensures: error.code != ""
@@ -67,7 +80,9 @@ rule ReadyForQueryReflectsTransactionState {
 
 open question "Is TLS terminated by dendro-gate, the caller, or both, and how is SSLRequest answered?"
 
-open question "Should Execute(max_rows) emit PortalSuspended and stream DataRow, or stay full-materialized?"
+-- PortalSuspended (2026-12-12): Execute(max_rows>0) streams at most max_rows
+-- DataRows, emits PortalSuspended ('s') when rows remain, and resumes from the
+-- portal cursor. The engine may still materialize the first result internally.
 
 open question "Which SQLSTATEs and diagnostic fields (detail/hint/position) are part of the wire contract?"
 
