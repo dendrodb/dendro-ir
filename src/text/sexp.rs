@@ -73,6 +73,8 @@ pub fn print_type(ty: &Type) -> String {
         Type::I32 => "(i32)".into(),
         Type::Bool => "(bool)".into(),
         Type::Text => "(text)".into(),
+        Type::Json => "(json)".into(),
+        Type::Array(inner) => format!("(array {})", print_type(inner)),
         Type::Token => "(token)".into(),
         Type::Other(raw) => format!("(other {raw})"),
         Type::Decimal { precision, scale } => match (precision, scale) {

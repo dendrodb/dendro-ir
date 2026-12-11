@@ -48,6 +48,8 @@ pub enum Type {
     I32,
     Bool,
     Text,
+    Json,
+    Array(Box<Type>),
     Decimal {
         precision: Option<u8>,
         scale: Option<i8>,

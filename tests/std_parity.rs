@@ -58,6 +58,30 @@ fn every_tblgen_std_op_resolves_through_lookup() {
 }
 
 #[test]
+fn capability_tables_reference_only_registered_ops() {
+    let std_ops = std_names(dendro_ir::schema_std_gen::OPS);
+    for target in dendro_ir::caps::targets() {
+        for capability in target.caps {
+            if capability.op.starts_with("std.") {
+                assert!(
+                    std_ops.contains(capability.op),
+                    "{} references missing std op `{}`",
+                    target.id(),
+                    capability.op
+                );
+            } else {
+                assert!(
+                    dendro_ir::ops::lookup_op(capability.op).is_some(),
+                    "{} references unregistered op `{}`",
+                    target.id(),
+                    capability.op
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn dialect_ops_still_resolve_from_the_legacy_registry() {
     for name in [
         "mysql.on_duplicate_key_update",

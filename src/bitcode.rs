@@ -71,6 +71,7 @@ pub enum Opcode {
     SourceMainPlusDelta = 6,
     SourceRemoteScan = 7,
     SourceValues = 8,
+    SourceRecursiveInput = 9,
     Filter = 20,
     Project = 21,
     JoinHash = 22,
@@ -110,6 +111,8 @@ pub enum Opcode {
     IoLoad = 62,
     IoExport = 63,
     IoCopy = 64,
+    RecursiveCte = 65,
+    DistinctOn = 66,
 }
 
 impl Opcode {
@@ -127,6 +130,7 @@ impl Opcode {
             6 => Ok(Self::SourceMainPlusDelta),
             7 => Ok(Self::SourceRemoteScan),
             8 => Ok(Self::SourceValues),
+            9 => Ok(Self::SourceRecursiveInput),
             20 => Ok(Self::Filter),
             21 => Ok(Self::Project),
             22 => Ok(Self::JoinHash),
@@ -166,6 +170,8 @@ impl Opcode {
             62 => Ok(Self::IoLoad),
             63 => Ok(Self::IoExport),
             64 => Ok(Self::IoCopy),
+            65 => Ok(Self::RecursiveCte),
+            66 => Ok(Self::DistinctOn),
             other => Err(format!("unknown bitcode opcode {other}")),
         }
     }
@@ -1265,10 +1271,77 @@ const STEP_CAST: u32 = 16;
 const STEP_LIKE: u32 = 17;
 const STEP_SELECT: u32 = 18;
 const STEP_CALL: u32 = 19;
+const STEP_CONST_JSON: u32 = 20;
+const STEP_CONST_ARRAY: u32 = 21;
 
 fn encode_string(out: &mut Vec<u32>, value: &str) {
     out.push(value.len() as u32);
     out.extend(value.bytes().map(u32::from));
+}
+
+fn encode_nested_value(out: &mut Vec<u32>, value: &Value) {
+    match value {
+        Value::Null => out.push(STEP_CONST_NULL),
+        Value::Bool(value) => {
+            out.push(STEP_CONST_BOOL);
+            out.push(u32::from(*value));
+        }
+        Value::Int(value) => {
+            out.push(STEP_CONST_INT);
+            let bits = *value as u64;
+            out.push(bits as u32);
+            out.push((bits >> 32) as u32);
+        }
+        Value::Float(value) => {
+            out.push(STEP_CONST_FLOAT);
+            let bits = value.to_bits();
+            out.push(bits as u32);
+            out.push((bits >> 32) as u32);
+        }
+        Value::Text(value) => {
+            out.push(STEP_CONST_TEXT);
+            encode_string(out, value);
+        }
+        Value::Json(value) => {
+            out.push(STEP_CONST_JSON);
+            encode_string(out, value);
+        }
+        Value::Array(values) => {
+            out.push(STEP_CONST_ARRAY);
+            out.push(values.len() as u32);
+            for value in values {
+                encode_nested_value(out, value);
+            }
+        }
+    }
+}
+
+fn decode_nested_value(cursor: &mut ScalarCursor) -> Result<Value, String> {
+    match cursor.next()? {
+        STEP_CONST_NULL => Ok(Value::Null),
+        STEP_CONST_BOOL => Ok(Value::Bool(cursor.next()? != 0)),
+        STEP_CONST_INT => {
+            let lo = cursor.next()? as u64;
+            let hi = cursor.next()? as u64;
+            Ok(Value::Int((lo | (hi << 32)) as i64))
+        }
+        STEP_CONST_FLOAT => {
+            let lo = cursor.next()? as u64;
+            let hi = cursor.next()? as u64;
+            Ok(Value::Float(f64::from_bits(lo | (hi << 32))))
+        }
+        STEP_CONST_TEXT => Ok(Value::Text(decode_string(cursor)?)),
+        STEP_CONST_JSON => Ok(Value::Json(decode_string(cursor)?)),
+        STEP_CONST_ARRAY => {
+            let count = cursor.next()? as usize;
+            let mut values = Vec::with_capacity(count);
+            for _ in 0..count {
+                values.push(decode_nested_value(cursor)?);
+            }
+            Ok(Value::Array(values))
+        }
+        other => Err(format!("bitcode: unknown const tag {other}")),
+    }
 }
 
 fn decode_string(cursor: &mut ScalarCursor) -> Result<String, String> {
@@ -1314,6 +1387,10 @@ fn encode_scalar_program(program: &ScalarProgram) -> Vec<u32> {
                 out.push(STEP_CONST_TEXT);
                 out.push(value.len() as u32);
                 out.extend(value.bytes().map(u32::from));
+            }
+            ScalarStep::Const(value @ Value::Json(_))
+            | ScalarStep::Const(value @ Value::Array(_)) => {
+                encode_nested_value(&mut out, value);
             }
             ScalarStep::Param(slot) => {
                 out.push(STEP_PARAM);
@@ -1458,6 +1535,15 @@ fn decode_scalar_program(operands: &[u32]) -> Result<ScalarProgram, String> {
                     String::from_utf8(bytes)
                         .map_err(|error| format!("bitcode: invalid scalar text: {error}"))?,
                 ))
+            }
+            STEP_CONST_JSON => ScalarStep::Const(Value::Json(decode_string(&mut cursor)?)),
+            STEP_CONST_ARRAY => {
+                let count = cursor.next()? as usize;
+                let mut values = Vec::with_capacity(count);
+                for _ in 0..count {
+                    values.push(decode_nested_value(&mut cursor)?);
+                }
+                ScalarStep::Const(Value::Array(values))
             }
             STEP_PARAM => ScalarStep::Param(cursor.next()? as u16),
             STEP_COMPARE => ScalarStep::Compare(match cursor.next()? {

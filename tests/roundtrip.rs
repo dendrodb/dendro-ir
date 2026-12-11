@@ -22,7 +22,7 @@ fn sample() -> Module {
     );
     let (_const_op, konst) = m.add_op(
         entry,
-        "std.const",
+        "std.bool_literal",
         Vec::new(),
         vec![Type::Bool],
         BTreeMap::from([("value".to_string(), Attr::Bool(true))]),
@@ -86,10 +86,13 @@ fn verifier_rejects_bad_filter_predicate() {
     );
     let (_num, num) = m.add_op(
         entry,
-        "std.const",
+        "std.literal",
         vec![],
         vec![Type::I64],
-        BTreeMap::new(),
+        BTreeMap::from([
+            ("kind".to_string(), Attr::Str("int".into())),
+            ("value".to_string(), Attr::Str("0".into())),
+        ]),
         vec![],
     );
     m.add_op(

@@ -6,8 +6,8 @@
 
 use crate::exec_plan::{
     AggregateKind, AggregateMode, DmlKind, ExecOp, ExchangeKind, ExchangeSpec, ExecutionPlan,
-    Fragment, FragmentId, IoKind, JoinKind, Operator, OperatorId, PortRef, SetOpKind, SinkKind,
-    SourceKind, TxnContext,
+    Fragment, FragmentId, IoKind, JoinKind, JoinType, Operator, OperatorId, PortRef, SetOpKind,
+    SinkKind, SourceKind, TxnContext,
 };
 use crate::memo::{Distribution, Engine, Layout, PhysicalProperties, SortKey};
 use crate::model::{ColumnType, RelType, Type};
@@ -95,7 +95,13 @@ fn op_token(op: &ExecOp) -> String {
         ExecOp::Filter => "filter".to_string(),
         ExecOp::PolicyFilter(policy) => format!("policy_filter:{policy}"),
         ExecOp::Project => "project".to_string(),
-        ExecOp::Join(kind) => format!("join:{}", join_name(*kind)),
+        ExecOp::Join { kind, join_type } => {
+            if *join_type == JoinType::Inner {
+                format!("join:{}", join_name(*kind))
+            } else {
+                format!("join:{}:{}", join_name(*kind), join_type_name(*join_type))
+            }
+        }
         ExecOp::SemiJoin { kind, anti } => {
             format!("semi_join:{}:{}", join_name(*kind), u32::from(*anti))
         }
@@ -109,6 +115,10 @@ fn op_token(op: &ExecOp) -> String {
             u32::from(*all)
         ),
         ExecOp::Distinct => "distinct".to_string(),
+        ExecOp::DistinctOn { keys } => {
+            let keys: Vec<String> = keys.iter().map(u32::to_string).collect();
+            format!("distinct_on:{}", keys.join(","))
+        }
         ExecOp::Aggregate { kind, mode } => format!(
             "aggregate:{}:{}",
             match kind {
@@ -124,6 +134,9 @@ fn op_token(op: &ExecOp) -> String {
             }
         ),
         ExecOp::Sort => "sort".to_string(),
+        ExecOp::RecursiveCte { max_iterations } => {
+            format!("recursive_cte:{max_iterations}")
+        }
         ExecOp::Window => "window".to_string(),
         ExecOp::Limit => "limit".to_string(),
         ExecOp::Exchange(kind) => format!("exchange:{}", exchange_name(*kind)),
@@ -156,6 +169,7 @@ fn source_name(kind: SourceKind) -> &'static str {
         SourceKind::MainPlusDelta => "main_plus_delta",
         SourceKind::RemoteScan => "remote_scan",
         SourceKind::Values => "values",
+        SourceKind::RecursiveInput => "recursive_input",
     }
 }
 
@@ -164,6 +178,17 @@ fn join_name(kind: JoinKind) -> &'static str {
         JoinKind::Hash => "hash",
         JoinKind::Merge => "merge",
         JoinKind::NestedLoop => "nested_loop",
+    }
+}
+
+fn join_type_name(join_type: JoinType) -> &'static str {
+    match join_type {
+        JoinType::Inner => "inner",
+        JoinType::Left => "left",
+        JoinType::Right => "right",
+        JoinType::Full => "full",
+        JoinType::Cross => "cross",
+        JoinType::Lateral => "lateral",
     }
 }
 
@@ -409,7 +434,14 @@ fn parse_op_token(token: &str) -> Result<ExecOp, String> {
             next().parse().map_err(|_| "op: bad policy")?,
         )),
         "project" => Ok(ExecOp::Project),
-        "join" => Ok(ExecOp::Join(parse_join(next())?)),
+        "join" => {
+            let kind = parse_join(next())?;
+            let join_type = match next() {
+                "" => JoinType::Inner,
+                name => parse_join_type(name)?,
+            };
+            Ok(ExecOp::Join { kind, join_type })
+        }
         "semi_join" => Ok(ExecOp::SemiJoin {
             kind: parse_join(next())?,
             anti: next() != "0",
@@ -424,6 +456,17 @@ fn parse_op_token(token: &str) -> Result<ExecOp, String> {
             all: next() != "0",
         }),
         "distinct" => Ok(ExecOp::Distinct),
+        "distinct_on" => {
+            let keys = next();
+            let keys = if keys.is_empty() {
+                Vec::new()
+            } else {
+                keys.split(',')
+                    .map(|key| key.parse().map_err(|_| "op: bad distinct_on key"))
+                    .collect::<Result<Vec<u32>, _>>()?
+            };
+            Ok(ExecOp::DistinctOn { keys })
+        }
         "aggregate" => Ok(ExecOp::Aggregate {
             kind: match next() {
                 "hash" => AggregateKind::Hash,
@@ -440,6 +483,9 @@ fn parse_op_token(token: &str) -> Result<ExecOp, String> {
             },
         }),
         "sort" => Ok(ExecOp::Sort),
+        "recursive_cte" => Ok(ExecOp::RecursiveCte {
+            max_iterations: next().parse().map_err(|_| "op: bad max_iterations")?,
+        }),
         "window" => Ok(ExecOp::Window),
         "limit" => Ok(ExecOp::Limit),
         "exchange" => Ok(ExecOp::Exchange(parse_exchange_kind(next())?)),
@@ -460,6 +506,7 @@ fn parse_source(name: &str) -> Result<SourceKind, String> {
         "main_plus_delta" => SourceKind::MainPlusDelta,
         "remote_scan" => SourceKind::RemoteScan,
         "values" => SourceKind::Values,
+        "recursive_input" => SourceKind::RecursiveInput,
         other => return Err(format!("op: bad source `{other}`")),
     })
 }
@@ -470,6 +517,18 @@ fn parse_join(name: &str) -> Result<JoinKind, String> {
         "merge" => JoinKind::Merge,
         "nested_loop" => JoinKind::NestedLoop,
         other => return Err(format!("op: bad join `{other}`")),
+    })
+}
+
+fn parse_join_type(name: &str) -> Result<JoinType, String> {
+    Ok(match name {
+        "inner" => JoinType::Inner,
+        "left" => JoinType::Left,
+        "right" => JoinType::Right,
+        "full" => JoinType::Full,
+        "cross" => JoinType::Cross,
+        "lateral" => JoinType::Lateral,
+        other => return Err(format!("op: bad join type `{other}`")),
     })
 }
 

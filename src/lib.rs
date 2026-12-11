@@ -63,7 +63,6 @@ pub mod rbac;
 pub mod rls;
 pub mod runbook;
 pub mod replication;
-pub mod schema_gen;
 pub mod session;
 pub mod shuffle;
 pub mod slo;

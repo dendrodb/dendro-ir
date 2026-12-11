@@ -545,4 +545,72 @@ fn join_keys_accept_comparable_numeric_widths() {
     assert_eq!(payload, &[0, 0]);
 }
 
+#[test]
+fn join_kind_attribute_maps_to_join_type() {
+    let mut module = Module::new();
+    let (_func, entry) = module.add_function("q", vec![], plan_type());
+    let (_l, left) = module.add_op(entry, "std.values", vec![], vec![plan_type()], BTreeMap::new(), vec![]);
+    let (_r, right) = module.add_op(entry, "std.values", vec![], vec![plan_type()], BTreeMap::new(), vec![]);
+    let (_f0, f0) = module.add_op(entry, "std.field", vec![left[0]], vec![Type::I64], attrs(&[("col_id", Attr::Int(0))]), vec![]);
+    let (_f1, f1) = module.add_op(entry, "std.field", vec![right[0]], vec![Type::I64], attrs(&[("col_id", Attr::Int(0))]), vec![]);
+    let (_cmp, cmp) = module.add_op(entry, "std.compare", vec![f0[0], f1[0]], vec![Type::Bool], attrs(&[("op", Attr::Str("=".to_string()))]), vec![]);
+    let (_join, join) = module.add_op(
+        entry,
+        "std.join",
+        vec![left[0], right[0], cmp[0]],
+        vec![plan_type()],
+        attrs(&[("kind", Attr::Str("left_outer".to_string()))]),
+        vec![],
+    );
+    module.add_op(entry, "std.return", vec![join[0]], vec![], BTreeMap::new(), vec![]);
+
+    let plan = lower(&module, &options()).expect("left join lowers");
+    let join = plan
+        .fragment(FragmentId(0))
+        .operators
+        .iter()
+        .find(|operator| matches!(operator.op, ExecOp::Join { .. }))
+        .expect("join operator");
+    assert!(matches!(
+        join.op,
+        ExecOp::Join {
+            kind: dendro_ir::exec_plan::JoinKind::Hash,
+            join_type: dendro_ir::exec_plan::JoinType::Left,
+        }
+    ));
+}
+
+#[test]
+fn cross_join_lowers_with_no_key_pairs() {
+    let mut module = Module::new();
+    let (_func, entry) = module.add_function("q", vec![], plan_type());
+    let (_l, left) = module.add_op(entry, "std.values", vec![], vec![plan_type()], BTreeMap::new(), vec![]);
+    let (_r, right) = module.add_op(entry, "std.values", vec![], vec![plan_type()], BTreeMap::new(), vec![]);
+    let (_join, join) = module.add_op(
+        entry,
+        "std.join",
+        vec![left[0], right[0], left[0]],
+        vec![plan_type()],
+        attrs(&[("kind", Attr::Str("cross".to_string()))]),
+        vec![],
+    );
+    module.add_op(entry, "std.return", vec![join[0]], vec![], BTreeMap::new(), vec![]);
+
+    let plan = lower(&module, &options()).expect("cross join lowers");
+    let join = plan
+        .fragment(FragmentId(0))
+        .operators
+        .iter()
+        .find(|operator| matches!(operator.op, ExecOp::Join { .. }))
+        .expect("join operator");
+    assert!(join.payload.is_empty(), "cross join has no key pairs");
+    assert!(matches!(
+        join.op,
+        ExecOp::Join {
+            join_type: dendro_ir::exec_plan::JoinType::Cross,
+            ..
+        }
+    ));
+}
+
 

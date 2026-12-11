@@ -11,6 +11,10 @@ pub enum Value {
     Int(i64),
     Float(f64),
     Text(String),
+    /// Opaque JSON document text; `json_get` parses it lazily.
+    Json(String),
+    /// Dense array value; `array_index` extracts one element.
+    Array(Vec<Value>),
 }
 
 impl Value {
@@ -400,6 +404,19 @@ fn compare(op: CompareOp, lhs: &Value, rhs: &Value) -> Value {
             CompareOp::Gt => left > right,
             CompareOp::Ge => left >= right,
         },
+        (Value::Json(left), Value::Json(right)) => match op {
+            CompareOp::Eq => left == right,
+            CompareOp::Ne => left != right,
+            CompareOp::Lt => left < right,
+            CompareOp::Le => left <= right,
+            CompareOp::Gt => left > right,
+            CompareOp::Ge => left >= right,
+        },
+        (Value::Array(left), Value::Array(right)) => match op {
+            CompareOp::Eq => left == right,
+            CompareOp::Ne => left != right,
+            _ => return Value::Null,
+        },
         _ => return Value::Null,
     };
     Value::Bool(result)
@@ -489,8 +506,53 @@ pub fn apply_builtin(name: &str, args: &[Value]) -> Result<Value, String> {
             .find(|value| !value.is_null())
             .cloned()
             .ok_or_else(|| "scalar: coalesce needs a non-null argument".to_string()),
+        "array" => Ok(Value::Array(args.to_vec())),
+        "array_index" => match args {
+            [Value::Null, _] | [_, Value::Null] => Ok(Value::Null),
+            [Value::Array(items), Value::Int(index)] => {
+                let index = if *index < 0 {
+                    items.len() as i64 + *index
+                } else {
+                    *index
+                };
+                if index < 0 {
+                    return Ok(Value::Null);
+                }
+                Ok(items.get(index as usize).cloned().unwrap_or(Value::Null))
+            }
+            _ => Err("scalar: array_index expects (array, int)".to_string()),
+        },
+        "json_get" => match args {
+            [Value::Null, _] | [_, Value::Null] => Ok(Value::Null),
+            [Value::Json(document), Value::Text(path)] => json_get(document, path),
+            [Value::Text(document), Value::Text(path)] => json_get(document, path),
+            _ => Err("scalar: json_get expects (json, text)".to_string()),
+        },
         other => Err(format!("scalar: unsupported function \"{other}\"")),
     }
+}
+
+fn json_get(document: &str, path: &str) -> Result<Value, String> {
+    let mut current: serde_json::Value =
+        serde_json::from_str(document).map_err(|error| format!("json_get: {error}"))?;
+    if !path.is_empty() {
+        for segment in path.split('.') {
+            current = current
+                .get(segment)
+                .cloned()
+                .ok_or_else(|| format!("json_get: path `{path}` not found"))?;
+        }
+    }
+    Ok(match current {
+        serde_json::Value::Null => Value::Null,
+        serde_json::Value::Bool(value) => Value::Bool(value),
+        serde_json::Value::Number(number) => match number.as_i64() {
+            Some(value) => Value::Int(value),
+            None => Value::Float(number.as_f64().unwrap_or(f64::NAN)),
+        },
+        serde_json::Value::String(value) => Value::Text(value),
+        other => Value::Json(other.to_string()),
+    })
 }
 
 /// SQL LIKE matcher with '%' (any run), '_' (one character) and an optional

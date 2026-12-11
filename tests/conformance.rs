@@ -6,7 +6,7 @@
 
 use dendro_ir::exec_plan::{
     AggregateKind, AggregateMode, DmlKind, ExecOp, ExecutionPlan, ExchangeKind, Fragment,
-    FragmentId, IoKind, JoinKind, Operator, PortRef, SetOpKind, SinkKind, SourceKind,
+    FragmentId, IoKind, JoinKind, JoinType, Operator, PortRef, SetOpKind, SinkKind, SourceKind,
 };
 use dendro_ir::scalar::Value;
 use dendro_ir::vm::{Chunk, ChunkSource, FlowControl, Runtime, Sink, Vm, VmError};
@@ -25,11 +25,23 @@ fn all_ops() -> Vec<ExecOp> {
     ] {
         ops.push(ExecOp::Source(kind));
     }
+    ops.push(ExecOp::Source(SourceKind::RecursiveInput));
+    ops.push(ExecOp::RecursiveCte {
+        max_iterations: 8,
+    });
     ops.push(ExecOp::Filter);
     ops.push(ExecOp::PolicyFilter(3));
     ops.push(ExecOp::Project);
     for kind in [JoinKind::Hash, JoinKind::Merge, JoinKind::NestedLoop] {
-        ops.push(ExecOp::Join(kind));
+        for join_type in [
+            JoinType::Inner,
+            JoinType::Left,
+            JoinType::Right,
+            JoinType::Full,
+            JoinType::Cross,
+        ] {
+            ops.push(ExecOp::Join { kind, join_type });
+        }
     }
     for kind in [JoinKind::Hash, JoinKind::Merge, JoinKind::NestedLoop] {
         for anti in [false, true] {
@@ -42,6 +54,7 @@ fn all_ops() -> Vec<ExecOp> {
         }
     }
     ops.push(ExecOp::Distinct);
+    ops.push(ExecOp::DistinctOn { keys: vec![0] });
     for kind in [AggregateKind::Hash, AggregateKind::Stream] {
         for mode in [
             AggregateMode::Complete,
@@ -196,13 +209,15 @@ fn probe_plan(op: ExecOp) -> ExecutionPlan {
         | ExecOp::PolicyFilter(_)
         | ExecOp::Project
         | ExecOp::Distinct
+        | ExecOp::DistinctOn { .. }
         | ExecOp::Sort
         | ExecOp::Window
         | ExecOp::Limit => 1,
-        ExecOp::Join(_)
+        ExecOp::Join { .. }
         | ExecOp::SemiJoin { .. }
         | ExecOp::SetOp { .. }
-        |         ExecOp::Aggregate { .. }
+        | ExecOp::Aggregate { .. }
+        | ExecOp::RecursiveCte { .. }
         | ExecOp::Exchange(_) => 2,
         ExecOp::Dml(_) | ExecOp::Io(_) => 1,
         _ => 0,

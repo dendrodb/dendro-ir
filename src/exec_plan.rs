@@ -41,6 +41,8 @@ pub enum SourceKind {
     MainPlusDelta,
     RemoteScan,
     Values,
+    /// Working table of the enclosing recursive CTE; supplied by the VM.
+    RecursiveInput,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +50,43 @@ pub enum JoinKind {
     Hash,
     Merge,
     NestedLoop,
+}
+
+/// SQL join semantics, independent of the physical algorithm in [`JoinKind`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinType {
+    Inner,
+    Left,
+    Right,
+    Full,
+    Cross,
+    /// Uncorrelated LATERAL: the right side is evaluated once and cross-joined.
+    Lateral,
+}
+
+impl JoinType {
+    pub const fn as_u32(self) -> u32 {
+        match self {
+            Self::Inner => 0,
+            Self::Left => 1,
+            Self::Right => 2,
+            Self::Full => 3,
+            Self::Cross => 4,
+            Self::Lateral => 5,
+        }
+    }
+
+    pub const fn from_u32(value: u32) -> Option<Self> {
+        Some(match value {
+            0 => Self::Inner,
+            1 => Self::Left,
+            2 => Self::Right,
+            3 => Self::Full,
+            4 => Self::Cross,
+            5 => Self::Lateral,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,7 +156,10 @@ pub enum ExecOp {
     Filter,
     PolicyFilter(u32),
     Project,
-    Join(JoinKind),
+    Join {
+        kind: JoinKind,
+        join_type: JoinType,
+    },
     /// Semi/anti join: payload is `[anti_flag, left_col, right_col, ...]`.
     SemiJoin { kind: JoinKind, anti: bool },
     SetOp {
@@ -125,6 +167,10 @@ pub enum ExecOp {
         all: bool,
     },
     Distinct,
+    /// Keep the first row per key set; `keys` are input column ordinals.
+    DistinctOn {
+        keys: Vec<u32>,
+    },
     Aggregate {
         kind: AggregateKind,
         mode: AggregateMode,
@@ -133,6 +179,11 @@ pub enum ExecOp {
     /// Window function over partition/order keys; the spec lives in `payload`.
     Window,
     Limit,
+    /// Fixed-point evaluation: `inputs = [base, step]`; `step` reads the
+    /// working table through `Source(RecursiveInput)`.
+    RecursiveCte {
+        max_iterations: u32,
+    },
     Exchange(ExchangeKind),
     Sink(SinkKind),
     Dml(DmlKind),
@@ -434,7 +485,7 @@ impl ExecutionPlan {
                     // not carry a result type, so only reject proven mismatches.
                     if matches!(
                         operator.op,
-                        ExecOp::Filter | ExecOp::PolicyFilter(_) | ExecOp::Join(_)
+                        ExecOp::Filter | ExecOp::PolicyFilter(_) | ExecOp::Join { .. }
                     ) && scalar == &operator.scalars[0]
                     {
                         if let Some(ty) = &self.scalar_programs[*scalar as usize].result_type {
@@ -890,19 +941,24 @@ fn encode_exec_op(op: &ExecOp) -> Result<(u32, Vec<u32>), String> {
                 SourceKind::MainPlusDelta => B::SourceMainPlusDelta,
                 SourceKind::RemoteScan => B::SourceRemoteScan,
                 SourceKind::Values => B::SourceValues,
+                SourceKind::RecursiveInput => B::SourceRecursiveInput,
             },
             Vec::new(),
         ),
         ExecOp::Filter => (B::Filter, Vec::new()),
         ExecOp::PolicyFilter(policy) => (B::PolicyFilter, vec![*policy]),
         ExecOp::Project => (B::Project, Vec::new()),
-        ExecOp::Join(kind) => (
+        ExecOp::Join { kind, join_type } => (
             match kind {
                 JoinKind::Hash => B::JoinHash,
                 JoinKind::Merge => B::JoinMerge,
                 JoinKind::NestedLoop => B::JoinNestedLoop,
             },
-            Vec::new(),
+            match join_type {
+                // Keep inner joins byte-identical to the pre-join-type wire form.
+                JoinType::Inner => Vec::new(),
+                other => vec![other.as_u32()],
+            },
         ),
         ExecOp::Aggregate { kind, mode } => (
             match kind {
@@ -937,7 +993,9 @@ fn encode_exec_op(op: &ExecOp) -> Result<(u32, Vec<u32>), String> {
             vec![u32::from(*all)],
         ),
         ExecOp::Distinct => (B::Distinct, Vec::new()),
+        ExecOp::DistinctOn { keys } => (B::DistinctOn, keys.clone()),
         ExecOp::Sort => (B::Sort, Vec::new()),
+        ExecOp::RecursiveCte { max_iterations } => (B::RecursiveCte, vec![*max_iterations]),
         ExecOp::Window => (B::Window, Vec::new()),
         ExecOp::Limit => (B::Limit, Vec::new()),
         ExecOp::Exchange(kind) => (
@@ -999,12 +1057,25 @@ fn decode_exec_op(opcode: u32, payload: &[u32]) -> Result<ExecOp, String> {
         B::SourceMainPlusDelta => ExecOp::Source(SourceKind::MainPlusDelta),
         B::SourceRemoteScan => ExecOp::Source(SourceKind::RemoteScan),
         B::SourceValues => ExecOp::Source(SourceKind::Values),
+        B::SourceRecursiveInput => ExecOp::Source(SourceKind::RecursiveInput),
         B::Filter => ExecOp::Filter,
         B::PolicyFilter => ExecOp::PolicyFilter(payload.first().copied().unwrap_or(0)),
         B::Project => ExecOp::Project,
-        B::JoinHash => ExecOp::Join(JoinKind::Hash),
-        B::JoinMerge => ExecOp::Join(JoinKind::Merge),
-        B::JoinNestedLoop => ExecOp::Join(JoinKind::NestedLoop),
+        B::JoinHash | B::JoinMerge | B::JoinNestedLoop => {
+            let join_type = match payload.first().copied() {
+                None => JoinType::Inner,
+                Some(value) => JoinType::from_u32(value)
+                    .ok_or_else(|| format!("bitcode: unknown join type {value}"))?,
+            };
+            ExecOp::Join {
+                kind: match opcode {
+                    B::JoinMerge => JoinKind::Merge,
+                    B::JoinNestedLoop => JoinKind::NestedLoop,
+                    _ => JoinKind::Hash,
+                },
+                join_type,
+            }
+        }
         B::AggregateHash | B::AggregateStream => {
             let mode = match payload.first().copied().unwrap_or(0) {
                 0 => AggregateMode::Complete,
@@ -1044,7 +1115,13 @@ fn decode_exec_op(opcode: u32, payload: &[u32]) -> Result<ExecOp, String> {
             all: payload.first().copied().unwrap_or(0) != 0,
         },
         B::Distinct => ExecOp::Distinct,
+        B::DistinctOn => ExecOp::DistinctOn {
+            keys: payload.to_vec(),
+        },
         B::Sort => ExecOp::Sort,
+        B::RecursiveCte => ExecOp::RecursiveCte {
+            max_iterations: payload.first().copied().unwrap_or(0),
+        },
         B::Window => ExecOp::Window,
         B::Limit => ExecOp::Limit,
         B::ExchangeBroadcast => ExecOp::Exchange(ExchangeKind::Broadcast),

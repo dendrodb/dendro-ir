@@ -235,7 +235,7 @@ pub fn check_barriers(plan: &ExecutionPlan) -> Result<(), String> {
             }
             for input in &operator.inputs {
                 let source = fragment.operator(input.operator);
-                if matches!(source.op, ExecOp::Join(_) | ExecOp::Exchange(_)) {
+                if matches!(source.op, ExecOp::Join { .. } | ExecOp::Exchange(_)) {
                     return Err(format!(
                         "rls: barrier filter {:?} sits above {:?}; it must stay above the scan",
                         operator.id, source.op

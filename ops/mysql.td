@@ -13,6 +13,16 @@ def Mysql_OnDuplicateKeyUpdate : Std_Op<"mysql.on_duplicate_key_update", [Pure]>
   let assemblyFormat = "$input `,` $exprs attr-dict `:` type($result)";
 }
 
+def Mysql_RowNumber : Std_Op<"mysql.row_number", [Pure]> {
+  // MySQL lowering recipe for `pg.distinct_on` (ROW_NUMBER() rewrite).
+  // Same shape as the source op; the capability entry declares the semantic
+  // loss and legalize records it in `report.lossy`.
+  let arguments = (ins AnyOf<Plan, Rel>:$input, Variadic<AnyOf<Expr, Bool>>:$exprs);
+  let results = (outs AnyOf<Plan, Rel>:$result);
+  let portability = "dialect:mysql";
+  let assemblyFormat = "$input `,` $exprs attr-dict `:` type($result)";
+}
+
 def Mysql_IndexHint : Std_Op<"mysql.index_hint", [Pure, Hint, Droppable]> {
   // `USE/FORCE/IGNORE INDEX (...)`.  Never changes results, only the access
   // path; kept on the hint legalization path so it is preserved as a comment

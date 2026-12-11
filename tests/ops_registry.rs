@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use dendro_ir::ops::{lookup_op, ops, Constraint};
-use dendro_ir::{verify, Module, OpInfo, Portability, Type};
+use dendro_ir::{verify, Attr, Module, OpInfo, Portability, Type};
 
 fn plan() -> Type {
     Type::Other("plan".to_string())
@@ -57,10 +57,7 @@ fn registry_covers_p1b_ops_with_expected_arity() {
 #[test]
 fn registry_covers_p1c2_expression_ops() {
     let names = [
-        "std.column",
         "std.literal",
-        "std.binary",
-        "std.unary",
         "std.cast",
         "std.function",
         "std.case",
@@ -211,10 +208,13 @@ fn verifier_rejects_port_constraint_mismatch() {
     // Predicate must be !bool; a plain !i64 constant is rejected.
     let (_const, number) = module.add_op(
         entry,
-        "std.const",
+        "std.literal",
         vec![],
         vec![Type::I64],
-        BTreeMap::new(),
+        BTreeMap::from([
+            ("kind".to_string(), Attr::Str("int".into())),
+            ("value".to_string(), Attr::Str("0".into())),
+        ]),
         vec![],
     );
     module.add_op(

@@ -46,7 +46,7 @@ fn run() -> Result<(), String> {
     }
 
     if target == "dendro-ir" && !out_set {
-        out = manifest.join("../../src/schema_gen.rs");
+        return Err("--target dendro-ir requires an explicit --out path".to_string());
     }
 
     let include =

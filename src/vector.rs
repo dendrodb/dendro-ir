@@ -135,7 +135,8 @@ fn sort_key(value: &Value) -> (u8, f64, String) {
         Value::Int(value) => (0, *value as f64, String::new()),
         Value::Float(value) => (0, *value, String::new()),
         Value::Bool(value) => (0, if *value { 1.0 } else { 0.0 }, String::new()),
-        Value::Text(value) => (1, 0.0, value.clone()),
+        Value::Text(value) | Value::Json(value) => (1, 0.0, value.clone()),
+        Value::Array(value) => (1, 0.0, format!("{value:?}")),
         Value::Null => (2, 0.0, String::new()),
     }
 }

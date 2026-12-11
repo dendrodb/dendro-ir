@@ -55,11 +55,20 @@ value WindowSpec {
     frame: FrameSpec?
 }
 
+-- Join semantics are independent of the physical algorithm.  The logical op
+-- carries the SQL join type; lowering maps it to the execution contract.
+value JoinKind { kind: hash | merge | nested_loop }
+
+value JoinType { kind: inner | left | right | full | cross | lateral }
+
 entity Operation {
     name: String
     operands: List<Value>
     results: List<Value>
     attrs: List<Attr>
+    regions: List<Integer>
+    join_type: JoinType?
+    join_kind: JoinKind?
 }
 
 entity Block {
@@ -117,5 +126,34 @@ rule WindowSpecHasFunction {
 rule RelTypeHasColumnNames {
     when: rel: RelType.created
     ensures: rel.columns.count >= 0
+}
+
+------------------------------------------------------------
+-- A1/A2/A4: structural invariants for the surface added in this round.
+------------------------------------------------------------
+
+invariant RecursiveCtesHaveOneRegion {
+    for op in Contract.operations where op.name = "std.recursive_cte":
+        op.regions.count = 1
+}
+
+invariant ScalarSubqueriesHaveOneRegion {
+    for op in Contract.operations where op.name = "std.scalar_subquery":
+        op.regions.count = 1
+}
+
+invariant GroupingSetsCarryTheirSetSpec {
+    for op in Contract.operations where op.name = "std.grouping_sets":
+        op.attrs.any(attr => attr.name = "sets")
+}
+
+invariant DistinctOnHasKeys {
+    for op in Contract.operations where op.name = "std.distinct_on":
+        op.operands.count >= 2
+}
+
+invariant JsonGetTakesDocumentAndPath {
+    for op in Contract.operations where op.name = "std.json_get":
+        op.operands.count = 2
 }
 

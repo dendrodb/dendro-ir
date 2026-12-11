@@ -6,12 +6,12 @@
 //! what would be lost?" and returns either the report or a hard
 //! [`LegalizeError`].
 //!
-//! [`legalize_apply`] (P4b1) reuses that analysis and applies only the
-//! *module-level* part of the plan: known exact op renames, droppable-op removal
-//! with use redirection, and hint retention metadata.  Rewrites that need a
-//! real lowering recipe (lossy rewrites, target-specific exact recipes such as
-//! `pg.insert_on_conflict`) are still explicit [`LegalizeError::UnsupportedRecipe`]
-//! errors rather than silent no-ops.  SQL emission is P4b2.
+//! [`legalize_apply`] (P4b1) reuses that analysis and applies the
+//! *module-level* part of the plan: exact/lossy recipe renames to registered
+//! target ops, droppable-op removal with use redirection, and hint retention
+//! metadata.  Lossy recipes are accepted only when the analysis already
+//! validated the declared loss under the migration policy; the report keeps
+//! the loss visible.  SQL emission is P4b2.
 //!
 //! Rules (DESIGN-ir-v2-ssa §6.2):
 //!
@@ -321,15 +321,17 @@ pub fn legalize(
 /// mutate, so a recipe that P4b1 cannot apply cannot leave a half-rewritten
 /// module behind.  The result is verified before it is returned.
 ///
-/// P4b1 applies only:
-/// - known lossless exact renames (`mysql.on_duplicate_key_update` <-> `std.upsert`);
+/// P4b1 applies:
+/// - exact recipe renames (`std.upsert` <-> `pg.insert_on_conflict` /
+///   `sqlite.on_conflict` / `mysql.on_duplicate_key_update`);
+/// - lossy recipe renames accepted by the policy and reported in
+///   `report.lossy` (`pg.distinct_on` -> `mysql.row_number` / `sqlite.row_number`);
 /// - removal of droppable ops under `Silent`/hint-fallback `Drop`, redirecting
 ///   live uses to the op's pass-through input operand;
-/// - hint retention metadata (`report.hints[].text`) for `PreserveAsComment`.
+/// - hint translation/retention metadata (`report.hints`).
 ///
-/// It deliberately does **not** emit SQL and does not implement lossy or
-/// target-specific lowering recipes; those are explicit
-/// [`LegalizeError::UnsupportedRecipe`] errors (DESIGN-ir-v2-ssa §6.2, P4b2).
+/// It deliberately does **not** emit SQL; P4b2 consumes the rewritten module
+/// and the report (DESIGN-ir-v2-ssa §6.2).
 pub fn legalize_apply(
     module: &mut Module,
     target: &str,
@@ -415,14 +417,19 @@ fn plan_apply(
         };
 
         if info.is_hint() {
-            // `legalize` already resolved the policy; P4b1 only physically
-            // removes hints when the fallback is `Drop`.  Native/translated
-            // hints and `PreserveAsComment` stay: P4b2 emits them from
-            // `report.hints` (comment text included).
-            if matches!(support, Support::Drop(_) | Support::Unsupported)
-                && policy.hint_fallback == HintFallback::Drop
-            {
-                actions.push(plan_remove(module, op_id, op, profile)?);
+            // `legalize` already resolved the policy.  Translated hints are
+            // renamed to the target recipe; dropped hints are removed when the
+            // fallback is `Drop`.  Native hints stay untouched.
+            match support {
+                Support::Exact(recipe) | Support::Lossy(recipe, _) => {
+                    actions.push(plan_rename(op_id, op, recipe, policy, profile)?);
+                }
+                Support::Drop(_) | Support::Unsupported
+                    if policy.hint_fallback == HintFallback::Drop =>
+                {
+                    actions.push(plan_remove(module, op_id, op, profile)?);
+                }
+                _ => {}
             }
             continue;
         }
@@ -433,12 +440,10 @@ fn plan_apply(
                 actions.push(plan_rename(op_id, op, recipe, policy, profile)?);
             }
             Support::Lossy(recipe, _) => {
-                return Err(unsupported_recipe(
-                    op,
-                    Some(recipe),
-                    profile,
-                    "lossy rewrites are not implemented in P4b1 (SQL lowering is P4b2)",
-                ));
+                // The analysis already accepted the declared loss under the
+                // policy; apply the registered recipe as a module-level rename.
+                // SQL emission (P4b2) consumes the resulting target op.
+                actions.push(plan_rename(op_id, op, recipe, policy, profile)?);
             }
             Support::Drop(_) => {
                 if !info.is_droppable() {

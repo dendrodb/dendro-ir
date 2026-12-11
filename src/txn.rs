@@ -872,16 +872,50 @@ impl CommitGraph {
             .unwrap_or_default()
     }
 
+    /// Ordered DDL replay for a branch: every DDL statement in commit order,
+    /// with exact duplicates suppressed.  Use this (not [`Self::ddl_at`]) when
+    /// applying DDL to a catalog, because CREATE and ALTER share one DDL key.
+    pub fn ddl_history(&self, branch: &str) -> Vec<DdlStatement> {
+        self.head(branch)
+            .map(|head| self.ddl_history_of_commit(head))
+            .unwrap_or_default()
+    }
+
+    fn ddl_history_of_commit(&self, commit: CommitId) -> Vec<DdlStatement> {
+        let mut statements: Vec<DdlStatement> = Vec::new();
+        for id in self.first_parent_history(commit) {
+            if let Some(entry) = self.commits.get(&id) {
+                for statement in &entry.ddl {
+                    if !statements.contains(statement) {
+                        statements.push(statement.clone());
+                    }
+                }
+            }
+        }
+        statements
+    }
+
     fn ddl_of_commit(&self, commit: CommitId) -> Vec<DdlStatement> {
+        // Preserve first-seen order: applying DDL must see CREATE before ALTER.
+        // Later statements on the same key replace earlier ones (last write wins)
+        // without changing the key's position.
+        let mut order: Vec<crate::catalog_ir::DdlKey> = Vec::new();
         let mut statements: BTreeMap<crate::catalog_ir::DdlKey, DdlStatement> = BTreeMap::new();
         for id in self.first_parent_history(commit) {
             if let Some(entry) = self.commits.get(&id) {
                 for statement in &entry.ddl {
-                    statements.insert(crate::catalog_ir::ddl_key(statement), statement.clone());
+                    let key = crate::catalog_ir::ddl_key(statement);
+                    if !statements.contains_key(&key) {
+                        order.push(key.clone());
+                    }
+                    statements.insert(key, statement.clone());
                 }
             }
         }
-        statements.into_values().collect()
+        order
+            .into_iter()
+            .filter_map(|key| statements.remove(&key))
+            .collect()
     }
 
     fn merged_ddl(&self, head: CommitId, other: CommitId) -> Result<Vec<DdlStatement>, TxnError> {

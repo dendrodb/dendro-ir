@@ -1,5 +1,6 @@
 use dendro_ir::exec_plan::{
-    ExecOp, ExecutionPlan, Fragment, FragmentId, JoinKind, Operator, PortRef, SinkKind, SourceKind,
+    ExecOp, ExecutionPlan, Fragment, FragmentId, JoinKind, JoinType, Operator, PortRef, SinkKind,
+    SourceKind,
 };
 use dendro_ir::scalar::Value;
 use dendro_ir::vm::{Chunk, ChunkSource, FlowControl, Runtime, Sink, Vm, VmError};
@@ -95,7 +96,10 @@ fn dag_vm_executes_builtin_hash_join() {
     let mut fragment = Fragment::new(FragmentId(0));
     let left = fragment.add_operator(ExecOp::Source(SourceKind::CurrentPoint));
     let right = fragment.add_operator(ExecOp::Source(SourceKind::Values));
-    let join = fragment.add_operator(ExecOp::Join(JoinKind::Hash));
+    let join = fragment.add_operator(ExecOp::Join {
+        kind: JoinKind::Hash,
+        join_type: JoinType::Inner,
+    });
     fragment.operator_mut(join).inputs = vec![PortRef::new(left, 0), PortRef::new(right, 0)];
     let sink = fragment.add_operator(ExecOp::Sink(SinkKind::Result));
     fragment.operator_mut(sink).inputs = vec![PortRef::new(join, 0)];

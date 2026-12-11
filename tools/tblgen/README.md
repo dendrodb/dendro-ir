@@ -7,27 +7,25 @@ This is the first closed loop of the IR expression plan.  It has two targets:
 
 - `--target standalone` (default): self-contained schema in
   `out/ops.example.gen.rs`.
-- `--target dendro-ir`: emits `dendro-ir/src/schema_gen.rs`, compiled into the
-  runtime crate against `dendro_ir::ops::{OpInfo, Port, AttrInfo, RegionInfo,
-  Constraint, Portability, Trait}`.
+- `--target dendro-ir`: emits the runtime registry shape compiled against
+  `dendro_ir::ops::{OpInfo, Port, AttrInfo, RegionInfo, Constraint,
+  Portability, Trait}`.  This target requires an explicit `--out`.
 
-The old `regen-ops` still drives `ops_gen.rs`; the new `schema_gen.rs` is the
-first generated artifact wired into `dendro-ir`.
+The old `regen-ops` still drives `ops_gen.rs`; the single runtime schema is
+`src/schema_std_gen.rs` (generated from `std.td`).
 
 ## Run
 
 ```sh
 # regenerate out/ops.example.gen.rs from ops.example.td
 cargo run -p dendro-tblgen
-cargo run -p dendro-tblgen -- --target dendro-ir
 
-# std dialect design draft
+# std dialect schema (standalone and runtime registry)
 cargo run -p dendro-tblgen -- --td std.td --out out/std.gen.rs
 cargo run -p dendro-tblgen -- --td std.td --target dendro-ir --out ../../src/schema_std_gen.rs
 
 # CI gate: fail if the committed output is stale
 cargo run -p dendro-tblgen -- --check
-cargo run -p dendro-tblgen -- --target dendro-ir --check
 
 # full closed-loop tests (JSON fixture -> Rust, plus llvm-tblgen equality)
 cargo test -p dendro-tblgen
@@ -42,14 +40,15 @@ The generator invokes `llvm-tblgen` from `PATH`; override with
   `Variadic`, `ListAttr`, `region`, `successor`).
 - `ops.example.td` — four ops exercising operands, variadic types, typed
   attrs, list attrs, and a region.
-- `std.td` — first semantic std dialect draft (35 ops; see
+- `std.td` — semantic std dialect (44 ops; see
   `docs/DESIGN-ir-std.md`).
 - `fixtures/ops.example.json` — checked-in `llvm-tblgen --dump-json` output;
   the pure-Rust test does not need LLVM.
 - `out/ops.example.gen.rs` — checked-in standalone schema; `--check` compares
   bytes.
-- `../../src/schema_gen.rs` — checked-in `dendro-ir` schema, compiled by
-  `dendro-ir` and tested in `tests/schema_gen.rs`.
+- `../../src/schema_std_gen.rs` — checked-in `dendro-ir` runtime schema for
+  the std dialect, compiled by `dendro-ir` and exercised by `tests/std_schema.rs`
+  plus the closed-loop regeneration test.
 
 ## Relation to `tblgen` crate
 

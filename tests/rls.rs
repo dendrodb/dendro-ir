@@ -284,7 +284,10 @@ fn barrier_filter_must_stay_above_the_scan() {
     let mut fragment = Fragment::new(FragmentId(0));
     let left = fragment.add_operator(ExecOp::Source(SourceKind::CurrentPoint));
     let right = fragment.add_operator(ExecOp::Source(SourceKind::Values));
-    let join = fragment.add_operator(ExecOp::Join(JoinKind::Hash));
+    let join = fragment.add_operator(ExecOp::Join {
+        kind: JoinKind::Hash,
+        join_type: dendro_ir::exec_plan::JoinType::Inner,
+    });
     fragment.operator_mut(join).inputs = vec![PortRef::new(left, 0), PortRef::new(right, 0)];
     let policy = plan.add_policy(PolicySpec::new(1, "docs", PolicyCommand::Select));
     let filter = fragment.add_operator(ExecOp::PolicyFilter(policy));

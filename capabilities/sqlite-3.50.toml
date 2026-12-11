@@ -22,10 +22,8 @@
 
 # Typed expression SSA (P1c-2).  P4b2 renders these forms for every
 # target through the shared query emitter; they carry no dialect syntax.
-"std.column" = "native"
+# Legacy column/binary/unary ops were removed with the G1 registry convergence.
 "std.literal" = "native"
-"std.binary" = "native"
-"std.unary" = "native"
 "std.cast" = "native"
 "std.function" = "native"
 "std.case" = "native"
@@ -33,10 +31,18 @@
 "std.in_list" = "native"
 "std.between" = "native"
 "std.like" = "native"
+"std.json_get" = "native"
+"std.array_index" = "native"
+"std.array_literal" = "native"
 "std.nested" = "native"
 
 # Representative dialect/portable ops.
 "std.upsert" = "exact:sqlite.on_conflict"
+"std.returning" = "native"
+"std.distinct_on" = "native"
+"std.grouping_sets" = "native"
+"std.lateral_join" = "native"
+"std.scalar_subquery" = "native"
 "pg.distinct_on" = "lossy:sqlite.row_number:semantics"
 # SQLite >= 3.35 supports RETURNING natively.
 "pg.returning" = "native"

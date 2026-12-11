@@ -19,8 +19,22 @@ value PortRef {
     port: Integer
 }
 
+-- SQL join semantics (outer joins null-extend the non-matching side).
+value JoinType { kind: inner | left | right | full | cross | lateral }
+
+-- Physical join algorithm; orthogonal to JoinType.
+value JoinKind { kind: hash | merge | nested_loop }
+
+value SourceKind {
+    kind: current_point | current_range | main_columnar | history_scan | row_fallback | main_plus_delta | remote_scan | values | recursive_input
+}
+
 value ExecOp {
-    kind: source | filter | policy_filter | project | join | semi_join | setop | distinct | aggregate | sort | window | limit | exchange | sink | dml | io
+    kind: source | filter | policy_filter | project | join | semi_join | setop | distinct | distinct_on | aggregate | sort | window | limit | recursive_cte | exchange | sink | dml | io
+    join_type: JoinType?
+    join_kind: JoinKind?
+    source_kind: SourceKind?
+    max_iterations: Integer?
 }
 
 value SortKey {
@@ -39,6 +53,17 @@ value PhysicalProperties {
     distribution: Distribution
     engine: String?
     layout: String?
+}
+
+value LossKind {
+    kind: metadata_only | performance_only | semantics_changed | data_loss
+}
+
+value MigrationStep {
+    op: String
+    recipe: String?
+    loss: LossKind?
+    detail: String
 }
 
 value PolicyCommand {
@@ -321,6 +346,19 @@ entity SchemaChange {
 entity DdlStatement {
     kind: create_table | drop_table | create_index | drop_index | alter_table
     table: String?
+    schema_change: SchemaChange?
+}
+
+-- A3: catalog/txn are a second-layer contract, not SSA ops.  DDL and row
+-- changes share one commit graph, but only ALTER TABLE carries SchemaChange.
+rule AlterTableCarriesASchemaChange {
+    when: statement: DdlStatement.created
+    ensures: statement.kind != alter_table or statement.schema_change != null
+}
+
+rule CommitCarriesDdlAndRowChanges {
+    when: commit: Commit.created
+    ensures: commit.ddl.count >= 0 and commit.changes.count >= 0
 }
 
 entity DdlConflict {
@@ -490,6 +528,7 @@ entity Contract {
     requests: List<SnapshotRequest>
     storage_errors: List<StorageError>
     schema_changes: List<SchemaChange>
+    migrations: List<MigrationStep>
     ddl: List<DdlStatement>
     ddl_merges: List<DdlMerge>
     index_builds: List<IndexBuild>

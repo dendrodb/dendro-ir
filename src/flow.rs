@@ -370,10 +370,17 @@ fn value_hash(value: &Value) -> u64 {
         Value::Bool(value) => u64::from(*value),
         Value::Int(value) => *value as u64,
         Value::Float(value) => value.to_bits(),
-        Value::Text(value) => {
+        Value::Text(value) | Value::Json(value) => {
             let mut hash = 0u64;
             for byte in value.bytes() {
                 hash = hash.wrapping_mul(31).wrapping_add(u64::from(byte));
+            }
+            hash
+        }
+        Value::Array(values) => {
+            let mut hash = 0u64;
+            for value in values {
+                hash = hash.wrapping_mul(31).wrapping_add(value_hash(value));
             }
             hash
         }

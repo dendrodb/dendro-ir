@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use crate::exec_plan::{
     SetOpKind,
     AggregateKind, AggregateMode, DmlKind, ExecOp, ExecutionPlan, Fragment, FragmentId,
-    JoinKind, Operator, OperatorId, PortRef, SinkKind, SourceKind,
+    JoinKind, JoinType, Operator, OperatorId, PortRef, SinkKind, SourceKind,
 };
 use crate::memo::{PhysicalProperties, SortKey};
 use crate::model::{
@@ -246,14 +246,23 @@ impl Lowerer<'_> {
             "std.join" => {
                 let left = self.operand(op, 0)?;
                 let right = self.operand(op, 1)?;
-                let on = self.operand_value(op, 2)?;
-                let pairs = self.join_pairs_multi(on)?;
+                let join_type = self.join_type(op)?;
                 let mut payload = Vec::new();
-                for (left_column, right_column) in pairs {
-                    payload.push(left_column);
-                    payload.push(right_column);
+                if join_type != JoinType::Cross {
+                    let on = self.operand_value(op, 2)?;
+                    for (left_column, right_column) in self.join_pairs_multi(on)? {
+                        payload.push(left_column);
+                        payload.push(right_column);
+                    }
                 }
-                let id = self.add(ExecOp::Join(JoinKind::Hash), vec![left, right], Vec::new());
+                let id = self.add(
+                    ExecOp::Join {
+                        kind: JoinKind::Hash,
+                        join_type,
+                    },
+                    vec![left, right],
+                    Vec::new(),
+                );
                 self.fragment.operator_mut(id).payload = payload;
                 self.combine_outputs(id, left, right);
                 self.bind(op, id);
@@ -346,7 +355,83 @@ impl Lowerer<'_> {
                     );
                 }
             }
+            "std.recursive_cte" => {
+                let base = self.operand(op, 0)?;
+                let region_id = *op.regions.first().ok_or_else(|| LowerError::BadAttr {
+                    op: op.name.clone(),
+                    attr: "regions".to_string(),
+                })?;
+                let region = self
+                    .module
+                    .regions
+                    .get(region_id.0 as usize)
+                    .ok_or_else(|| {
+                        LowerError::Invalid("recursive cte step region is missing".to_string())
+                    })?;
+                if region.blocks.len() != 1 {
+                    return Err(LowerError::Invalid(
+                        "recursive cte step must have exactly one block".to_string(),
+                    ));
+                }
+                let block = self
+                    .module
+                    .blocks
+                    .get(region.blocks[0].0 as usize)
+                    .ok_or_else(|| {
+                        LowerError::Invalid("recursive cte step block is missing".to_string())
+                    })?;
+                if block.args.len() != 1 {
+                    return Err(LowerError::Invalid(
+                        "recursive cte step must take one working-table argument".to_string(),
+                    ));
+                }
+
+                let arg = block.args[0];
+                let input = self.add(ExecOp::Source(SourceKind::RecursiveInput), Vec::new(), Vec::new());
+                if let Some(value) = self.module.values.get(arg.0 as usize) {
+                    if let Type::Rel(rel) = &value.ty {
+                        self.fragment.operator_mut(input).output = Some(rel.clone());
+                    }
+                }
+                self.ports.insert(arg, PortRef::new(input, 0));
+
+                let mut ops = block.ops.clone();
+                if let Some(terminator) = block.terminator {
+                    if !ops.contains(&terminator) {
+                        ops.push(terminator);
+                    }
+                }
+                let yielded = self.lower_ops(&ops, false)?.ok_or_else(|| {
+                    LowerError::Invalid("recursive cte step does not yield a value".to_string())
+                })?;
+                let step = self
+                    .ports
+                    .get(&yielded)
+                    .copied()
+                    .ok_or(LowerError::UnknownValue(yielded))?;
+
+                let max_iterations = match op.attrs.get("max_iterations") {
+                    None => 1000u32,
+                    Some(Attr::Int(value)) if *value > 0 => *value as u32,
+                    Some(_) => {
+                        return Err(LowerError::BadAttr {
+                            op: op.name.clone(),
+                            attr: "max_iterations".to_string(),
+                        })
+                    }
+                };
+                let id = self.add(
+                    ExecOp::RecursiveCte { max_iterations },
+                    vec![base, step],
+                    Vec::new(),
+                );
+                if let Some(output) = self.fragment.operator(base.operator).output.clone() {
+                    self.fragment.operator_mut(id).output = Some(output);
+                }
+                self.bind(op, id);
+            }
             "std.aggregate" => self.lower_aggregate(op)?,
+            "std.grouping_sets" => self.lower_grouping_sets(op)?,
             "std.semi_join" => {
                 let input = self.operand(op, 0)?;
                 let sub = self.operand(op, 1)?;
@@ -403,14 +488,106 @@ impl Lowerer<'_> {
                 self.inherit_output(id, input);
                 self.bind(op, id);
             }
+            "std.distinct_on" => {
+                let input = self.operand(op, 0)?;
+                let mut keys = Vec::new();
+                for key in op.operands.iter().skip(1) {
+                    keys.push(self.field_ordinal(*key, &op.name)?);
+                }
+                let id = self.add(ExecOp::DistinctOn { keys }, vec![input], Vec::new());
+                self.inherit_output(id, input);
+                self.bind(op, id);
+            }
+            "std.returning" => {
+                let input = self.operand(op, 0)?;
+                if op.operands.len() == 1 {
+                    for (index, value) in op.results.iter().enumerate() {
+                        self.ports.insert(
+                            *value,
+                            PortRef::new(input.operator, input.port + index as u16),
+                        );
+                    }
+                } else {
+                    let mut scalars = Vec::new();
+                    for value in op.operands.iter().skip(1) {
+                        let program = self.compile(*value)?;
+                        scalars.push(self.program_id(program));
+                    }
+                    let id = self.add(ExecOp::Project, vec![input], scalars);
+                    self.project_output(id, op)?;
+                    self.bind(op, id);
+                }
+            }
+            "std.lateral_join" => {
+                let left = self.operand(op, 0)?;
+                let right = self.operand(op, 1)?;
+                let id = self.add(
+                    ExecOp::Join {
+                        kind: JoinKind::Hash,
+                        join_type: JoinType::Lateral,
+                    },
+                    vec![left, right],
+                    Vec::new(),
+                );
+                self.combine_outputs(id, left, right);
+                self.bind(op, id);
+            }
+            "std.scalar_subquery" => {
+                if !op.operands.is_empty() {
+                    return Err(LowerError::Unsupported {
+                        op: op.name.clone(),
+                        hint: "correlated scalar subqueries are not modeled".to_string(),
+                    });
+                }
+                let region_id = *op.regions.first().ok_or_else(|| LowerError::BadAttr {
+                    op: op.name.clone(),
+                    attr: "regions".to_string(),
+                })?;
+                let region = self
+                    .module
+                    .regions
+                    .get(region_id.0 as usize)
+                    .ok_or_else(|| {
+                        LowerError::Invalid("scalar subquery region is missing".to_string())
+                    })?;
+                let mut ops = Vec::new();
+                for block_id in &region.blocks {
+                    let block = self
+                        .module
+                        .blocks
+                        .get(block_id.0 as usize)
+                        .ok_or_else(|| {
+                            LowerError::Invalid("scalar subquery block is missing".to_string())
+                        })?;
+                    ops.extend(block.ops.iter().copied());
+                    if let Some(terminator) = block.terminator {
+                        if !ops.contains(&terminator) {
+                            ops.push(terminator);
+                        }
+                    }
+                }
+                let value = self.lower_ops(&ops, false)?.ok_or_else(|| {
+                    LowerError::Invalid("scalar subquery does not yield a value".to_string())
+                })?;
+                let port = self
+                    .ports
+                    .get(&value)
+                    .copied()
+                    .ok_or(LowerError::UnknownValue(value))?;
+                let id = self.add(ExecOp::Limit, vec![port], Vec::new());
+                self.fragment.operator_mut(id).payload = vec![1, 0];
+                self.inherit_output(id, port);
+                self.bind(op, id);
+            }
             "std.insert" | "std.update" | "std.delete" | "std.merge" | "std.upsert" => {
                 self.lower_dml(op)?;
             }
             // Expression ops produce no operator; they are compiled when a
             // relational operator references them.
-            "std.table" | "std.field" | "std.literal" | "std.compare" | "std.logic"
+            "std.table" | "std.field" | "std.literal" | "std.bool_literal" | "std.compare" | "std.logic"
             | "std.arith" | "std.not" | "std.between" | "std.in_list" | "std.like"
-            | "std.case" | "std.function" => {}
+            | "std.case" | "std.function" | "std.json_get" | "std.array_index"
+            | "std.array_literal" => {}
             "std.return" | "std.yield" => {
                 let input = self.operand(op, 0)?;
                 // A DML token is already the plan's sink: do not wrap it in a
@@ -569,6 +746,134 @@ impl Lowerer<'_> {
         Ok(())
     }
 
+    fn lower_grouping_sets(&mut self, op: &Operation) -> Result<(), LowerError> {
+        let input = self.operand(op, 0)?;
+        let keys_len = match op.attrs.get("keys_len") {
+            Some(Attr::Int(value)) if *value >= 0 => *value as usize,
+            None => 0,
+            Some(_) => {
+                return Err(LowerError::BadAttr {
+                    op: op.name.clone(),
+                    attr: "keys_len".to_string(),
+                })
+            }
+        };
+        let expr_count = op.operands.len().saturating_sub(1);
+        if keys_len > expr_count {
+            return Err(LowerError::BadAttr {
+                op: op.name.clone(),
+                attr: "keys_len".to_string(),
+            });
+        }
+        let mut scalars = Vec::new();
+        for index in 0..expr_count {
+            let program = self.compile(op.operands[index + 1])?;
+            scalars.push(self.program_id(program));
+        }
+        let aggregates = parse_aggregates(op)?;
+        let sets = grouping_sets(op, keys_len)?;
+
+        let mut columns = Vec::new();
+        for index in 0..keys_len {
+            columns.push(self.column_for(op.operands[index + 1]));
+        }
+        for (position, (function, argument)) in aggregates.iter().enumerate() {
+            let ty = match *function {
+                0 => Type::I64,
+                4 => Type::Other("float".to_string()),
+                _ => argument
+                    .and_then(|index| op.operands.get(index + 1).copied())
+                    .and_then(|value| self.value_type(value).cloned())
+                    .unwrap_or(Type::Other("unknown".to_string())),
+            };
+            columns.push(ColumnType {
+                id: None,
+                name: format!("agg{position}"),
+                ty,
+                nullable: true,
+            });
+        }
+
+        let mut current: Option<OperatorId> = None;
+        for set in sets {
+            let mut payload = vec![set.len() as u32];
+            for index in &set {
+                payload.push(scalars[*index]);
+            }
+            payload.push(aggregates.len() as u32);
+            for (function, argument) in &aggregates {
+                let argument = match argument {
+                    Some(index) if *index < scalars.len() => scalars[*index],
+                    Some(_) => {
+                        return Err(LowerError::BadAttr {
+                            op: op.name.clone(),
+                            attr: "aggs argument out of range".to_string(),
+                        })
+                    }
+                    None => u32::MAX,
+                };
+                payload.push(*function);
+                payload.push(argument);
+            }
+            let aggregate = self.add(
+                ExecOp::Aggregate {
+                    kind: AggregateKind::Hash,
+                    mode: AggregateMode::Complete,
+                },
+                vec![input],
+                scalars.clone(),
+            );
+            self.fragment.operator_mut(aggregate).payload = payload;
+
+            let mut programs = Vec::new();
+            for index in 0..keys_len {
+                let ty = columns[index].ty.clone();
+                let program = match set.iter().position(|key| *key == index) {
+                    Some(position) => ScalarProgram::new(vec![
+                        ScalarStep::Column(position as u32),
+                        ScalarStep::Return,
+                    ]),
+                    None => ScalarProgram::new(vec![
+                        ScalarStep::Const(Value::Null),
+                        ScalarStep::Return,
+                    ]),
+                }
+                .with_result_type(ty);
+                programs.push(self.program_id(program));
+            }
+            for index in 0..aggregates.len() {
+                let ty = columns[keys_len + index].ty.clone();
+                let program = ScalarProgram::new(vec![
+                    ScalarStep::Column((set.len() + index) as u32),
+                    ScalarStep::Return,
+                ])
+                .with_result_type(ty);
+                programs.push(self.program_id(program));
+            }
+            let projected = self.add(ExecOp::Project, vec![PortRef::new(aggregate, 0)], programs);
+            self.fragment.operator_mut(projected).output = Some(RelType::new(columns.clone()));
+
+            current = Some(match current {
+                None => projected,
+                Some(left) => {
+                    let union = self.add(ExecOp::SetOp {
+                        kind: SetOpKind::Union,
+                        all: true,
+                    }, vec![PortRef::new(left, 0), PortRef::new(projected, 0)], Vec::new());
+                    self.fragment.operator_mut(union).output = Some(RelType::new(columns.clone()));
+                    union
+                }
+            });
+        }
+
+        let output = current.ok_or_else(|| LowerError::BadAttr {
+            op: op.name.clone(),
+            attr: "sets".to_string(),
+        })?;
+        self.bind(op, output);
+        Ok(())
+    }
+
     fn column_for(&self, value: ValueId) -> ColumnType {
         let defining = self.defining_op(value).ok();
         let column = defining.and_then(Operation::column_id);
@@ -707,6 +1012,13 @@ impl Lowerer<'_> {
                 Ok(vec![ScalarStep::Column(column)])
             }
             "std.literal" => Ok(vec![ScalarStep::Const(self.literal(op)?)]),
+            "std.bool_literal" => match op.attrs.get("value") {
+                Some(Attr::Bool(value)) => Ok(vec![ScalarStep::Const(Value::Bool(*value))]),
+                _ => Err(LowerError::BadAttr {
+                    op: op.name.clone(),
+                    attr: "value".to_string(),
+                }),
+            },
             "std.compare" => {
                 let mut steps = self.expr_steps(self.operand_value(op, 0)?)?;
                 steps.extend(self.expr_steps(self.operand_value(op, 1)?)?);
@@ -743,6 +1055,32 @@ impl Lowerer<'_> {
                 }
                 steps.push(ScalarStep::Call {
                     name,
+                    argc: op.operands.len() as u16,
+                });
+                Ok(steps)
+            }
+            "std.json_get" | "std.array_index" => {
+                let mut steps = Vec::new();
+                for operand in &op.operands {
+                    steps.extend(self.expr_steps(*operand)?);
+                }
+                steps.push(ScalarStep::Call {
+                    name: if op.name == "std.json_get" {
+                        "json_get".to_string()
+                    } else {
+                        "array_index".to_string()
+                    },
+                    argc: 2,
+                });
+                Ok(steps)
+            }
+            "std.array_literal" => {
+                let mut steps = Vec::new();
+                for operand in &op.operands {
+                    steps.extend(self.expr_steps(*operand)?);
+                }
+                steps.push(ScalarStep::Call {
+                    name: "array".to_string(),
                     argc: op.operands.len() as u16,
                 });
                 Ok(steps)
@@ -1169,6 +1507,7 @@ impl Lowerer<'_> {
                     op: op.name.clone(),
                     attr: "value".to_string(),
                 }),
+            "json" => Ok(Value::Json(raw.to_string())),
             "bool" | "boolean" => match raw.to_ascii_lowercase().as_str() {
                 "true" => Ok(Value::Bool(true)),
                 "false" => Ok(Value::Bool(false)),
@@ -1282,6 +1621,27 @@ impl Lowerer<'_> {
         }
     }
 
+    fn join_type(&self, op: &Operation) -> Result<JoinType, LowerError> {
+        match op.attrs.get("kind") {
+            None => Ok(JoinType::Inner),
+            Some(Attr::Str(kind)) => match kind.to_ascii_lowercase().as_str() {
+                "inner" | "inner_join" => Ok(JoinType::Inner),
+                "left" | "left_outer" | "left_join" => Ok(JoinType::Left),
+                "right" | "right_outer" | "right_join" => Ok(JoinType::Right),
+                "full" | "full_outer" | "full_join" => Ok(JoinType::Full),
+                "cross" | "cross_join" => Ok(JoinType::Cross),
+                _ => Err(LowerError::BadAttr {
+                    op: op.name.clone(),
+                    attr: "kind".to_string(),
+                }),
+            },
+            Some(_) => Err(LowerError::BadAttr {
+                op: op.name.clone(),
+                attr: "kind".to_string(),
+            }),
+        }
+    }
+
     fn attr_bool_list(&self, op: &Operation, name: &str) -> Vec<bool> {
         match op.attrs.get(name) {
             Some(Attr::Str(value)) => value
@@ -1300,6 +1660,7 @@ fn type_from_token(token: &str) -> Type {
         "i32" | "integer" => Type::I32,
         "bool" | "boolean" => Type::Bool,
         "text" | "string" | "varchar" => Type::Text,
+        "json" | "jsonb" => Type::Json,
         "float" | "f64" | "double" => Type::Other("float".to_string()),
         "decimal" | "numeric" => Type::Decimal {
             precision: None,
@@ -1439,5 +1800,71 @@ fn parse_aggregates(op: &Operation) -> Result<Vec<(u32, Option<usize>)>, LowerEr
         out.push((function, argument));
     }
     Ok(out)
+}
+
+fn grouping_sets(op: &Operation, keys_len: usize) -> Result<Vec<Vec<usize>>, LowerError> {
+    let spec = match op.attrs.get("sets") {
+        Some(Attr::Str(spec)) => spec.trim().to_ascii_lowercase(),
+        None => {
+            return Err(LowerError::BadAttr {
+                op: op.name.clone(),
+                attr: "sets".to_string(),
+            })
+        }
+        Some(_) => {
+            return Err(LowerError::BadAttr {
+                op: op.name.clone(),
+                attr: "sets".to_string(),
+            })
+        }
+    };
+    match spec.as_str() {
+        "rollup" => Ok((0..=keys_len).rev().map(|n| (0..n).collect()).collect()),
+        "cube" => {
+            if keys_len > 16 {
+                return Err(LowerError::BadAttr {
+                    op: op.name.clone(),
+                    attr: "cube key count exceeds 16".to_string(),
+                });
+            }
+            Ok((0..(1usize << keys_len))
+                .rev()
+                .map(|mask| (0..keys_len).filter(|index| mask & (1 << index) != 0).collect())
+                .collect())
+        }
+        explicit => {
+            let mut sets = Vec::new();
+            for part in explicit.split(';') {
+                let mut set = Vec::new();
+                for key in part.split(',') {
+                    let key = key.trim();
+                    if key.is_empty() {
+                        continue;
+                    }
+                    let index = key.parse::<usize>().map_err(|_| LowerError::BadAttr {
+                        op: op.name.clone(),
+                        attr: "sets".to_string(),
+                    })?;
+                    if index >= keys_len {
+                        return Err(LowerError::BadAttr {
+                            op: op.name.clone(),
+                            attr: format!("sets key {index} out of range"),
+                        });
+                    }
+                    if !set.contains(&index) {
+                        set.push(index);
+                    }
+                }
+                sets.push(set);
+            }
+            if sets.is_empty() {
+                return Err(LowerError::BadAttr {
+                    op: op.name.clone(),
+                    attr: "sets".to_string(),
+                });
+            }
+            Ok(sets)
+        }
+    }
 }
 

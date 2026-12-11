@@ -213,6 +213,27 @@ def Between : Std_Op<"between", [Pure]> {
   let assemblyFormat = "$input `,` $low `,` $high attr-dict `:` type($result)";
 }
 
+def JsonGet : Std_Op<"json_get", [Pure]> {
+  // JSON document + dotted key path -> scalar/JSON value.
+  let arguments = (ins Scalar:$document, Scalar:$path);
+  let results = (outs Scalar:$result);
+  let assemblyFormat = "$document `,` $path attr-dict `:` type($result)";
+}
+
+def ArrayIndex : Std_Op<"array_index", [Pure]> {
+  // Array + index -> element (negative indexes count from the end).
+  let arguments = (ins Scalar:$items, Scalar:$index);
+  let results = (outs Scalar:$result);
+  let assemblyFormat = "$items `,` $index attr-dict `:` type($result)";
+}
+
+def ArrayLiteral : Std_Op<"array_literal", [Pure]> {
+  // Dense array constructor: variadic scalar items.
+  let arguments = (ins Variadic<Scalar>:$items);
+  let results = (outs Scalar:$result);
+  let assemblyFormat = "$items attr-dict `:` type($result)";
+}
+
 def Like : Std_Op<"like", [Pure]> {
   let arguments = (ins Scalar:$input, Scalar:$pattern, BoolAttr:$negated,
                     StrAttr:$escape);
@@ -268,6 +289,42 @@ def IterativeScan : Std_RelOp<"iterative_scan"> {
   let assemblyFormat = "$base `,` $recursive attr-dict `:` type($result)";
 }
 
+def DistinctOn : Std_RelOp<"distinct_on"> {
+  // SQL DISTINCT ON: keep the first row per key in input order.
+  let arguments = (ins AnyOf<[Plan, Rel]>:$input, Variadic<Scalar>:$keys);
+  let assemblyFormat = "$input `,` $keys attr-dict `:` type($result)";
+}
+
+def Returning : Std_Op<"returning", [Pure]> {
+  // DML/RETURNING envelope: project the produced relation without changing it.
+  let arguments = (ins Any:$input, Variadic<Scalar>:$exprs);
+  let results = (outs Any:$result);
+  let assemblyFormat = "$input `,` $exprs attr-dict `:` type($result)";
+}
+
+def GroupingSets : Std_RelOp<"grouping_sets"> {
+  // GROUPING SETS / ROLLUP / CUBE sugar.  `sets` is `rollup`, `cube`, or a
+  // `;`-separated list of comma-separated key indexes (`;` alone = ()).
+  let arguments = (ins AnyOf<[Plan, Rel]>:$input, Variadic<Scalar>:$exprs,
+                    I64Attr:$keys_len, ListAttr<AggSpec>:$aggs, StrAttr:$sets);
+  let assemblyFormat = "$input `,` $exprs attr-dict `:` type($result)";
+}
+
+def LateralJoin : Std_RelOp<"lateral_join"> {
+  // LATERAL reference implementation: the right side is evaluated once and
+  // cross-joined.  Correlated right sides are not modeled yet.
+  let arguments = (ins AnyOf<[Plan, Rel]>:$left, AnyOf<[Plan, Rel]>:$right);
+  let assemblyFormat = "$left `,` $right attr-dict `:` type($result)";
+}
+
+def ScalarSubquery : Std_Op<"scalar_subquery", [Pure, Region]> {
+  // Uncorrelated scalar subquery: the region yields one relation; execution
+  // keeps the first row.  Correlated subqueries are explicit Unsupported.
+  let arguments = (ins Optional<AnyOf<[Plan, Rel]>>:$outer);
+  let regions = (region AnyRegion:$body);
+  let results = (outs AnyOf<[Plan, Rel]>:$result);
+}
+
 def Upsert : Std_RelOp<"upsert"> {
   // INSERT ... ON CONFLICT shape; the variadic expressions carry the target
   // columns and assignments.
@@ -312,33 +369,3 @@ def Unreachable : Std_Op<"unreachable", [Terminator]> {
   let assemblyFormat = "attr-dict";
 }
 
-// ---------------------------------------------------------------------------
-// Legacy expression ops (pre-D3)
-// ---------------------------------------------------------------------------
-// Kept so modules produced before the expression rewrite still verify.  New
-// lowering emits field/arith/compare/logic/not/concat/literal instead; these
-// four are removed once the bridge no longer emits them.
-
-def LegacyColumn : Std_Op<"column", [Pure]> {
-  let arguments = (ins);
-  let results = (outs AnyOf<[Scalar, Bool]>:$result);
-  let assemblyFormat = "attr-dict `:` type($result)";
-}
-
-def LegacyBinary : Std_Op<"binary", [Pure]> {
-  let arguments = (ins AnyOf<[Scalar, Bool]>:$lhs, AnyOf<[Scalar, Bool]>:$rhs);
-  let results = (outs AnyOf<[Scalar, Bool]>:$result);
-  let assemblyFormat = "$lhs `,` $rhs attr-dict `:` type($result)";
-}
-
-def LegacyUnary : Std_Op<"unary", [Pure]> {
-  let arguments = (ins AnyOf<[Scalar, Bool]>:$expr);
-  let results = (outs AnyOf<[Scalar, Bool]>:$result);
-  let assemblyFormat = "$expr attr-dict `:` type($result)";
-}
-
-def LegacyConst : Std_Op<"const", [Pure]> {
-  let arguments = (ins);
-  let results = (outs Any:$result);
-  let assemblyFormat = "attr-dict `:` type($result)";
-}

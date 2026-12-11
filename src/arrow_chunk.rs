@@ -476,7 +476,10 @@ fn infer_type(column: &[Value]) -> Result<DataType, String> {
             Value::Bool(_) => DataType::Boolean,
             Value::Int(_) => DataType::Int64,
             Value::Float(_) => DataType::Float64,
-            Value::Text(_) => DataType::Utf8,
+            Value::Text(_) | Value::Json(_) => DataType::Utf8,
+            Value::Array(_) => {
+                return Err("arrow chunk: array values are not columnar yet".to_string())
+            }
         };
         match &ty {
             Some(existing) if existing != &next => {
@@ -525,7 +528,7 @@ fn to_array(column: &[Value], ty: DataType) -> Result<ArrayRef, String> {
             let values: Vec<Option<&str>> = column
                 .iter()
                 .map(|value| match value {
-                    Value::Text(value) => Some(value.as_str()),
+                    Value::Text(value) | Value::Json(value) => Some(value.as_str()),
                     _ => None,
                 })
                 .collect();

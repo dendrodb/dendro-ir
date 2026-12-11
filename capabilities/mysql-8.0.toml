@@ -22,10 +22,8 @@
 
 # Typed expression SSA (P1c-2).  P4b2 renders these forms for every
 # target through the shared query emitter; they carry no dialect syntax.
-"std.column" = "native"
+# Legacy column/binary/unary ops were removed with the G1 registry convergence.
 "std.literal" = "native"
-"std.binary" = "native"
-"std.unary" = "native"
 "std.cast" = "native"
 "std.function" = "native"
 "std.case" = "native"
@@ -33,11 +31,19 @@
 "std.in_list" = "native"
 "std.between" = "native"
 "std.like" = "native"
+"std.json_get" = "native"
+"std.array_index" = "native"
+"std.array_literal" = "native"
 "std.nested" = "native"
 
 # Representative dialect/portable ops.
 # DISTINCT ON: ROW_NUMBER() rewrite; ORDER BY prefix mismatches change results.
 "std.upsert" = "exact:mysql.on_duplicate_key_update"
+"std.returning" = "unsupported"
+"std.distinct_on" = "native"
+"std.grouping_sets" = "native"
+"std.lateral_join" = "native"
+"std.scalar_subquery" = "native"
 "pg.distinct_on" = "lossy:mysql.row_number:semantics"
 # MySQL 8.0 has no RETURNING; never fabricate a separate SELECT.
 "pg.returning" = "unsupported"

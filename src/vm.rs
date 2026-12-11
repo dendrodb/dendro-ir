@@ -15,7 +15,7 @@ use std::time::Instant;
 
 use crate::exec_plan::{
     AggregateKind, AggregateMode, ConstraintValidator, DmlSpec, ExecOp, ExecutionPlan, Fragment,
-    FragmentId, Operator, OperatorId, SourceKind,
+    FragmentId, JoinKind, JoinType, Operator, OperatorId, SourceKind,
 };
 use crate::scalar::{ScalarProgram, Value};
 
@@ -593,6 +593,9 @@ fn eval_operator(
     }
     let operator = fragment.operator(operator_id);
     let chunks = match &operator.op {
+        ExecOp::Source(SourceKind::RecursiveInput) => {
+            return Err("vm: recursive input is only valid inside a recursive CTE".to_string());
+        }
         ExecOp::Source(_) => {
             let mut source = runtime.open_source(operator)?;
             let mut chunks = Vec::new();
@@ -648,7 +651,7 @@ fn eval_operator(
             let input = single_input(plan, fragment, operator, runtime, cache, max_batches)?;
             apply_limit(input, &operator.payload)?
         }
-        ExecOp::Join(kind) => {
+        ExecOp::Join { kind, join_type } => {
             if operator.inputs.len() != 2 {
                 return Err("vm: join requires two inputs".to_string());
             }
@@ -668,8 +671,10 @@ fn eval_operator(
                 cache,
                 max_batches,
             )?;
-            if *kind == crate::exec_plan::JoinKind::Hash {
-                builtin_hash_join(operator, left, right)?
+            if *kind == JoinKind::Hash {
+                let left_width = input_width(fragment, operator.inputs[0], &left);
+                let right_width = input_width(fragment, operator.inputs[1], &right);
+                builtin_join(operator, left, right, *join_type, left_width, right_width)?
             } else {
                 runtime.join(operator, left, right)?
             }
@@ -721,6 +726,63 @@ fn eval_operator(
         ExecOp::Distinct => {
             let input = single_input(plan, fragment, operator, runtime, cache, max_batches)?;
             builtin_distinct(input)?
+        }
+        ExecOp::DistinctOn { keys } => {
+            let input = single_input(plan, fragment, operator, runtime, cache, max_batches)?;
+            builtin_distinct_on(input, keys)?
+        }
+        ExecOp::RecursiveCte { max_iterations } => {
+            if operator.inputs.len() != 2 {
+                return Err("vm: recursive cte requires base and step inputs".to_string());
+            }
+            let base = eval_operator(
+                plan,
+                fragment,
+                operator.inputs[0].operator,
+                runtime,
+                cache,
+                max_batches,
+            )?;
+            let base_rows = collect_rows(&base)?;
+            let step = operator.inputs[1].operator;
+            let recursive_source = find_recursive_source(fragment, step)?;
+            let reachable = reachable_operators(fragment, step);
+            let width = base_rows
+                .first()
+                .map(Vec::len)
+                .or_else(|| operator.output.as_ref().map(|output| output.columns.len()))
+                .unwrap_or(0);
+
+            let mut seen = std::collections::HashSet::new();
+            let mut all_rows = Vec::new();
+            for row in &base_rows {
+                if seen.insert(row_fingerprint(row)) {
+                    all_rows.push(row.clone());
+                }
+            }
+            let mut working = base;
+            for _ in 0..*max_iterations {
+                for id in &reachable {
+                    cache.remove(id);
+                }
+                cache.insert(recursive_source, working.clone());
+                let step_chunks =
+                    eval_operator(plan, fragment, step, runtime, cache, max_batches)?;
+                let mut fresh = Vec::new();
+                for row in collect_rows(&step_chunks)? {
+                    if seen.insert(row_fingerprint(&row)) {
+                        fresh.push(row);
+                    }
+                }
+                if fresh.is_empty() {
+                    return rows_to_chunks(&all_rows, width);
+                }
+                all_rows.extend(fresh.iter().cloned());
+                working = rows_to_chunks(&fresh, width)?;
+            }
+            return Err(format!(
+                "vm: recursive cte exceeded {max_iterations} iterations"
+            ));
         }
         ExecOp::Sort => {
             let input = single_input(plan, fragment, operator, runtime, cache, max_batches)?;
@@ -790,44 +852,178 @@ fn single_input(
     )
 }
 
-fn builtin_hash_join(
-    operator: &Operator,
-    left: Vec<Chunk>,
-    right: Vec<Chunk>,
-) -> Result<Vec<Chunk>, VmError> {
-    let pairs = join_pairs(operator)?;
-    let left_width = left.first().map_or(0, Chunk::column_count);
-    let right_width = right.first().map_or(0, Chunk::column_count);
-    let mut table: HashMap<String, Vec<Vec<Value>>> = HashMap::new();
-    for chunk in &left {
-        for index in 0..chunk.len() {
-            let row = chunk
-                .row(index)
-                .ok_or_else(|| "vm: row out of range".to_string())?;
-            let key = row_key(&row, pairs.iter().map(|(left, _)| *left))?;
-            table.entry(key).or_default().push(row);
+fn builtin_distinct_on(input: Vec<Chunk>, keys: &[u32]) -> Result<Vec<Chunk>, VmError> {
+    let rows = collect_rows(&input)?;
+    let width = rows.first().map_or(0, Vec::len);
+    let mut seen = std::collections::HashSet::new();
+    let mut kept = Vec::new();
+    for row in rows {
+        let mut key = String::new();
+        for index in keys {
+            let value = row
+                .get(*index as usize)
+                .ok_or_else(|| format!("vm: distinct_on key {index} out of range"))?;
+            key.push_str(&format!("{value:?}"));
+            key.push('|');
+        }
+        if seen.insert(key) {
+            kept.push(row);
         }
     }
-    let mut columns: Vec<Vec<Value>> = vec![Vec::new(); left_width + right_width];
-    for chunk in &right {
-        for index in 0..chunk.len() {
-            let row = chunk
-                .row(index)
-                .ok_or_else(|| "vm: row out of range".to_string())?;
-            let key = row_key(&row, pairs.iter().map(|(_, right)| *right))?;
-            if let Some(matches) = table.get(&key) {
-                for left_row in matches {
-                    for column in 0..left_width {
-                        columns[column].push(left_row[column].clone());
-                    }
-                    for column in 0..right_width {
-                        columns[left_width + column].push(row[column].clone());
-                    }
-                }
-            }
+    rows_to_chunks(&kept, width)
+}
+
+fn row_fingerprint(row: &[Value]) -> String {
+    let mut key = String::new();
+    for value in row {
+        key.push_str(&format!("{value:?}"));
+        key.push('|');
+    }
+    key
+}
+
+fn rows_to_chunks(rows: &[Vec<Value>], width: usize) -> Result<Vec<Chunk>, VmError> {
+    let width = rows.first().map_or(width, Vec::len).max(width);
+    let mut columns = vec![Vec::with_capacity(rows.len()); width];
+    for row in rows {
+        for (index, column) in columns.iter_mut().enumerate() {
+            column.push(row.get(index).cloned().unwrap_or(Value::Null));
         }
     }
     Ok(vec![Chunk::new(columns)?])
+}
+
+fn reachable_operators(fragment: &Fragment, root: OperatorId) -> Vec<OperatorId> {
+    let mut seen = std::collections::HashSet::new();
+    let mut stack = vec![root];
+    let mut out = Vec::new();
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        out.push(id);
+        for input in &fragment.operator(id).inputs {
+            stack.push(input.operator);
+        }
+    }
+    out
+}
+
+fn find_recursive_source(fragment: &Fragment, root: OperatorId) -> Result<OperatorId, VmError> {
+    let mut found = None;
+    for id in reachable_operators(fragment, root) {
+        if matches!(
+            fragment.operator(id).op,
+            ExecOp::Source(SourceKind::RecursiveInput)
+        ) {
+            if found.is_some() {
+                return Err("vm: recursive cte has multiple recursive inputs".to_string());
+            }
+            found = Some(id);
+        }
+    }
+    found.ok_or_else(|| "vm: recursive cte step has no recursive input".to_string())
+}
+
+fn input_width(fragment: &Fragment, port: crate::exec_plan::PortRef, chunks: &[Chunk]) -> usize {
+    chunks
+        .first()
+        .map_or_else(|| {
+            fragment
+                .operator(port.operator)
+                .output
+                .as_ref()
+                .map_or(0, |output| output.columns.len())
+        }, Chunk::column_count)
+}
+
+fn collect_rows(chunks: &[Chunk]) -> Result<Vec<Vec<Value>>, VmError> {
+    let mut rows = Vec::new();
+    for chunk in chunks {
+        for index in 0..chunk.len() {
+            rows.push(
+                chunk
+                    .row(index)
+                    .ok_or_else(|| "vm: row out of range".to_string())?,
+            );
+        }
+    }
+    Ok(rows)
+}
+
+fn builtin_join(
+    operator: &Operator,
+    left: Vec<Chunk>,
+    right: Vec<Chunk>,
+    join_type: JoinType,
+    left_width: usize,
+    right_width: usize,
+) -> Result<Vec<Chunk>, VmError> {
+    let left_rows = collect_rows(&left)?;
+    let right_rows = collect_rows(&right)?;
+    let mut columns: Vec<Vec<Value>> = vec![Vec::new(); left_width + right_width];
+
+    if matches!(join_type, JoinType::Cross | JoinType::Lateral) {
+        for left_row in &left_rows {
+            for right_row in &right_rows {
+                push_joined(&mut columns, left_row, right_row, left_width, right_width);
+            }
+        }
+        return Ok(vec![Chunk::new(columns)?]);
+    }
+
+    let pairs = join_pairs(operator)?;
+    let mut table: HashMap<String, Vec<(usize, Vec<Value>)>> = HashMap::new();
+    for (index, row) in right_rows.iter().enumerate() {
+        if let Some(key) = row_key_checked(row, pairs.iter().map(|(_, right)| *right))? {
+            table.entry(key).or_default().push((index, row.clone()));
+        }
+    }
+    let mut matched_right = vec![false; right_rows.len()];
+
+    for left_row in &left_rows {
+        let key = row_key_checked(left_row, pairs.iter().map(|(left, _)| *left))?;
+        let matches = key.as_ref().and_then(|key| table.get(key));
+        match matches {
+            Some(matches) => {
+                for (index, right_row) in matches {
+                    matched_right[*index] = true;
+                    push_joined(&mut columns, left_row, right_row, left_width, right_width);
+                }
+            }
+            None if matches!(join_type, JoinType::Left | JoinType::Full) => {
+                let nulls = vec![Value::Null; right_width];
+                push_joined(&mut columns, left_row, &nulls, left_width, right_width);
+            }
+            None => {}
+        }
+    }
+
+    if matches!(join_type, JoinType::Right | JoinType::Full) {
+        for (index, right_row) in right_rows.iter().enumerate() {
+            if !matched_right[index] {
+                let nulls = vec![Value::Null; left_width];
+                push_joined(&mut columns, &nulls, right_row, left_width, right_width);
+            }
+        }
+    }
+
+    Ok(vec![Chunk::new(columns)?])
+}
+
+fn push_joined(
+    columns: &mut [Vec<Value>],
+    left_row: &[Value],
+    right_row: &[Value],
+    left_width: usize,
+    right_width: usize,
+) {
+    for column in 0..left_width {
+        columns[column].push(left_row.get(column).cloned().unwrap_or(Value::Null));
+    }
+    for column in 0..right_width {
+        columns[left_width + column].push(right_row.get(column).cloned().unwrap_or(Value::Null));
+    }
 }
 
 fn join_pairs(operator: &Operator) -> Result<Vec<(usize, usize)>, VmError> {
@@ -844,16 +1040,23 @@ fn join_pairs(operator: &Operator) -> Result<Vec<(usize, usize)>, VmError> {
         .collect())
 }
 
-fn row_key(row: &[Value], indices: impl Iterator<Item = usize>) -> Result<String, VmError> {
+fn row_key_checked(
+    row: &[Value],
+    indices: impl Iterator<Item = usize>,
+) -> Result<Option<String>, VmError> {
     let mut key = String::new();
     for index in indices {
         let value = row
             .get(index)
             .ok_or_else(|| format!("vm: join key column {index} out of range"))?;
+        // SQL equality never matches NULL, so a NULL key row cannot join.
+        if value.is_null() {
+            return Ok(None);
+        }
         key.push_str(&format!("{value:?}"));
         key.push('|');
     }
-    Ok(key)
+    Ok(Some(key))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1414,7 +1617,9 @@ fn builtin_semi_join(
             let row = chunk
                 .row(index)
                 .ok_or_else(|| "vm: row out of range".to_string())?;
-            keys.insert(row_key(&row, pairs.iter().map(|(_, right)| *right))?);
+            if let Some(key) = row_key_checked(&row, pairs.iter().map(|(_, right)| *right))? {
+                keys.insert(key);
+            }
         }
     }
     let mut columns: Vec<Vec<Value>> = vec![Vec::new(); width];
@@ -1423,8 +1628,9 @@ fn builtin_semi_join(
             let row = chunk
                 .row(index)
                 .ok_or_else(|| "vm: row out of range".to_string())?;
-            let key = row_key(&row, pairs.iter().map(|(left, _)| *left))?;
-            if keys.contains(&key) != anti {
+            let key = row_key_checked(&row, pairs.iter().map(|(left, _)| *left))?;
+            let matched = key.as_ref().is_some_and(|key| keys.contains(key));
+            if matched != anti {
                 for (column, value) in row.iter().enumerate() {
                     columns[column].push(value.clone());
                 }
@@ -2229,6 +2435,9 @@ fn eval_operator_arrow(
     }
     let operator = fragment.operator(operator_id);
     let chunks = match &operator.op {
+        ExecOp::Source(SourceKind::RecursiveInput) => {
+            return Err("vm: recursive input is only valid inside a recursive CTE".to_string());
+        }
         ExecOp::Source(_) => {
             let mut source = runtime.open_source(operator)?;
             let mut chunks = Vec::new();
@@ -2309,7 +2518,7 @@ fn eval_operator_arrow(
                 out
             }
         }
-        ExecOp::Join(_) => {
+        ExecOp::Join { .. } => {
             if operator.inputs.len() != 2 {
                 return Err("arrow vm: join requires two inputs".to_string());
             }
@@ -2334,6 +2543,12 @@ fn eval_operator_arrow(
         ExecOp::Aggregate { .. } => {
             let input = single_input_arrow(plan, fragment, operator, runtime, cache, max_batches)?;
             runtime.aggregate(operator, input)?
+        }
+        ExecOp::RecursiveCte { .. } => {
+            return Err("arrow vm: recursive cte is not implemented".to_string());
+        }
+        ExecOp::DistinctOn { .. } => {
+            return Err("arrow vm: distinct on is not implemented".to_string());
         }
         ExecOp::Sort => {
             let input = single_input_arrow(plan, fragment, operator, runtime, cache, max_batches)?;

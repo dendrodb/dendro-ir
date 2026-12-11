@@ -124,6 +124,18 @@ pub(crate) fn encode_value(value: &Value, out: &mut Vec<u8>) {
             out.extend((value.len() as u32).to_le_bytes());
             out.extend(value.as_bytes());
         }
+        Value::Json(value) => {
+            out.push(5);
+            out.extend((value.len() as u32).to_le_bytes());
+            out.extend(value.as_bytes());
+        }
+        Value::Array(values) => {
+            out.push(6);
+            out.extend((values.len() as u32).to_le_bytes());
+            for value in values {
+                encode_value(value, out);
+            }
+        }
     }
 }
 
@@ -144,6 +156,21 @@ pub(crate) fn decode_value(bytes: &[u8], cursor: &mut usize) -> Result<Value, St
             String::from_utf8(text.to_vec())
                 .map(Value::Text)
                 .map_err(|_| "wal: invalid utf8".to_string())
+        }
+        5 => {
+            let len = u32::from_le_bytes(take(bytes, cursor, 4)?.try_into().map_err(|_| "len")?) as usize;
+            let text = take(bytes, cursor, len)?;
+            String::from_utf8(text.to_vec())
+                .map(Value::Json)
+                .map_err(|_| "wal: invalid utf8".to_string())
+        }
+        6 => {
+            let count = u32::from_le_bytes(take(bytes, cursor, 4)?.try_into().map_err(|_| "len")?) as usize;
+            let mut values = Vec::with_capacity(count);
+            for _ in 0..count {
+                values.push(decode_value(bytes, cursor)?);
+            }
+            Ok(Value::Array(values))
         }
         other => Err(format!("wal: unknown value tag {other}")),
     }

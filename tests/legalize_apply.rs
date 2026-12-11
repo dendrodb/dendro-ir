@@ -316,67 +316,72 @@ fn pg_returning_to_mysql_is_still_a_hard_error_in_apply() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn exact_recipe_without_a_registered_target_op_is_unsupported() {
+fn exact_recipe_applies_as_a_registered_target_op() {
     let (mut module, entry) = start("upsert_to_pg");
     let values = add(&mut module, entry, "std.values", vec![]);
     let upsert = add(&mut module, entry, "std.upsert", vec![values]);
     finish(&mut module, entry, upsert);
-    let before = module.clone();
 
-    // Analysis accepts Exact("pg.insert_on_conflict") ...
-    let report = legalize(&module, "pg-16", MigrationPolicy::default())
-        .expect("capability table declares an exact recipe");
+    let report = legalize_apply(&mut module, "pg-16", MigrationPolicy::default())
+        .expect("pg.insert_on_conflict is a registered exact recipe");
     assert_eq!(report.exact[0].recipe, Some("pg.insert_on_conflict"));
+    assert!(!report.has_loss());
 
-    // ... but P4b1 has no op rename for it and must not silently leave it.
-    let error = legalize_apply(&mut module, "pg-16", MigrationPolicy::default())
-        .expect_err("pg.insert_on_conflict is not a registered op");
-    match error {
-        LegalizeError::UnsupportedRecipe {
-            op,
-            recipe,
-            target,
-            reason,
-        } => {
-            assert_eq!(op, "std.upsert");
-            assert_eq!(recipe.as_deref(), Some("pg.insert_on_conflict"));
-            assert_eq!(target, "pg-16");
-            assert!(reason.contains("not a registered op"), "{reason}");
-        }
-        other => panic!("expected UnsupportedRecipe, got {other:?}"),
-    }
-    assert_eq!(module, before);
+    let rewritten = op_named(&module, entry, "pg.insert_on_conflict");
+    assert_eq!(
+        module.ops[rewritten.0 as usize].attrs.get("origin"),
+        Some(&Attr::Str("std.upsert".to_string()))
+    );
+    verify(&module).expect("exact rewrite verifies");
 }
 
 #[test]
-fn lossy_rewrite_is_not_applied_in_p4b1() {
+fn lossy_rewrite_applies_and_reports_the_loss() {
     let (mut module, entry) = start("distinct_on");
     let values = add(&mut module, entry, "std.values", vec![]);
     let distinct = add(&mut module, entry, "pg.distinct_on", vec![values]);
     finish(&mut module, entry, distinct);
-    let before = module.clone();
 
     let policy = MigrationPolicy {
         allow_semantic_loss: true,
         ..MigrationPolicy::default()
     };
-    let report = legalize(&module, "mysql-8.0", policy)
+    let report = legalize_apply(&mut module, "mysql-8.0", policy)
         .expect("analysis accepts the declared semantic loss");
     assert_eq!(report.lossy[0].recipe, Some("mysql.row_number"));
+    assert!(report.has_loss());
 
-    let error = legalize_apply(&mut module, "mysql-8.0", policy)
-        .expect_err("P4b1 does not implement the ROW_NUMBER rewrite");
-    match error {
-        LegalizeError::UnsupportedRecipe {
-            op, recipe, reason, ..
-        } => {
-            assert_eq!(op, "pg.distinct_on");
-            assert_eq!(recipe.as_deref(), Some("mysql.row_number"));
-            assert!(reason.contains("lossy"), "{reason}");
-        }
-        other => panic!("expected UnsupportedRecipe, got {other:?}"),
-    }
-    assert_eq!(module, before);
+    let rewritten = op_named(&module, entry, "mysql.row_number");
+    assert_eq!(
+        module.ops[rewritten.0 as usize].attrs.get("origin"),
+        Some(&Attr::Str("pg.distinct_on".to_string()))
+    );
+    verify(&module).expect("lossy rewrite verifies");
+}
+
+#[test]
+fn lossy_hint_rewrite_applies_as_a_translation() {
+    let (mut module, entry) = start("index_hint");
+    let values = add(&mut module, entry, "std.values", vec![]);
+    let mut attrs = BTreeMap::new();
+    attrs.insert(
+        "text".to_string(),
+        Attr::Str("INDEXED BY idx_users_name".to_string()),
+    );
+    let hinted = add_attr(&mut module, entry, "sqlite.indexed_by", vec![values], attrs);
+    finish(&mut module, entry, hinted);
+
+    let policy = MigrationPolicy {
+        max_loss: dendro_ir::caps::LossKind::PerformanceOnly,
+        ..MigrationPolicy::default()
+    };
+    let report = legalize_apply(&mut module, "mysql-8.0", policy)
+        .expect("mysql.index_hint is a registered lossy hint recipe");
+    assert_eq!(report.hints[0].disposition, HintDisposition::Translated);
+    assert!(report.hints[0].detail.contains("performance"));
+
+    op_named(&module, entry, "mysql.index_hint");
+    verify(&module).expect("translated hint verifies");
 }
 
 #[test]

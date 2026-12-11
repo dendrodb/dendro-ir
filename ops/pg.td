@@ -18,6 +18,16 @@ def Pg_DistinctOn : Std_Op<"pg.distinct_on", [Pure]> {
   let assemblyFormat = "$input `,` $exprs attr-dict `:` type($result)";
 }
 
+def Pg_InsertOnConflict : Std_Op<"pg.insert_on_conflict", [Pure]> {
+  // PostgreSQL lowering recipe for `std.upsert` (`INSERT ... ON CONFLICT DO
+  // UPDATE`).  Registered as an op so legalize can rewrite the module before
+  // P4b2 emits SQL; the shape matches `std.upsert` exactly.
+  let arguments = (ins AnyOf<Plan, Rel>:$input, Variadic<AnyOf<Expr, Bool>>:$exprs);
+  let results = (outs AnyOf<Plan, Rel>:$result);
+  let portability = "dialect:pg";
+  let assemblyFormat = "$input `,` $exprs attr-dict `:` type($result)";
+}
+
 def Pg_Returning : Std_Op<"pg.returning", [Pure]> {
   // PostgreSQL `RETURNING` envelope on DML.  `input` is the effect token /
   // relation produced by the DML and the variadic expressions are the returned

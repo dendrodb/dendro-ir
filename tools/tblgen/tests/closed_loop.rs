@@ -99,15 +99,6 @@ fn cli_check_is_clean_when_available() {
 }
 
 #[test]
-fn dendro_ir_fixture_regenerates_byte_for_byte() {
-    let json = include_str!("../fixtures/ops.example.json");
-    let schema = dendro_tblgen::parse_schema(json).expect("fixture parses");
-    let rendered =
-        dendro_tblgen::render_dendro_ir(&schema, "ops.example.td").expect("dendro-ir render");
-    assert_eq!(rendered, include_str!("../../../src/schema_gen.rs"));
-}
-
-#[test]
 fn std_fixture_regenerates_standalone_byte_for_byte() {
     let json = include_str!("../fixtures/std.json");
     let schema = dendro_tblgen::parse_schema(json).expect("std fixture parses");
