@@ -74,7 +74,10 @@ def Project : Std_RelOp<"project"> {
 }
 
 def Join : Std_RelOp<"join"> {
-  let arguments = (ins AnyOf<[Plan, Rel]>:$left, AnyOf<[Plan, Rel]>:$right, Bool:$on, StrAttr:$kind);
+  // `kind` is the SQL join type; `algorithm` selects the physical algorithm
+  // (hash/merge/nested_loop, default hash).
+  let arguments = (ins AnyOf<[Plan, Rel]>:$left, AnyOf<[Plan, Rel]>:$right, Bool:$on,
+                    StrAttr:$kind, OptionalAttr<StrAttr>:$algorithm);
   let assemblyFormat = "$left `,` $right `,` $on attr-dict `:` type($result)";
 }
 
@@ -96,8 +99,10 @@ def Distinct : Std_RelOp<"distinct"> {
 }
 
 def Sort : Std_RelOp<"sort"> {
+  // `asc` and `nulls_first` are per-key.  Missing nulls_first defaults to the
+  // SQL convention: ASC -> NULLS LAST, DESC -> NULLS FIRST.
   let arguments = (ins AnyOf<[Plan, Rel]>:$input, Variadic<Scalar>:$keys,
-                    ListAttr<BoolAttr>:$asc);
+                    ListAttr<BoolAttr>:$asc, ListAttr<BoolAttr>:$nulls_first);
   let assemblyFormat = "$input `,` $keys attr-dict `:` type($result)";
 }
 
@@ -275,7 +280,8 @@ def Yield : Std_Op<"yield", [Terminator]> {
 // ---------------------------------------------------------------------------
 
 def SemiJoin : Std_RelOp<"semi_join"> {
-  let arguments = (ins AnyOf<[Plan, Rel]>:$input, AnyOf<[Plan, Rel]>:$sub, AnyOf<[Scalar, Bool]>:$key);
+  let arguments = (ins AnyOf<[Plan, Rel]>:$input, AnyOf<[Plan, Rel]>:$sub,
+                    AnyOf<[Scalar, Bool]>:$key, OptionalAttr<StrAttr>:$algorithm);
   let assemblyFormat = "$input `,` $sub `,` $key attr-dict `:` type($result)";
 }
 

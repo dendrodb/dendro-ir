@@ -257,7 +257,7 @@ impl Lowerer<'_> {
                 }
                 let id = self.add(
                     ExecOp::Join {
-                        kind: JoinKind::Hash,
+                        kind: self.join_algorithm(op)?,
                         join_type,
                     },
                     vec![left, right],
@@ -270,13 +270,15 @@ impl Lowerer<'_> {
             "std.sort" => {
                 let input = self.operand(op, 0)?;
                 let ascending = self.attr_bool_list(op, "asc");
+                let nulls_first = self.attr_bool_list(op, "nulls_first");
                 let mut ordering = Vec::new();
                 for (index, key) in op.operands.iter().skip(1).enumerate() {
                     let column = self.field_ordinal(*key, &op.name)?;
+                    let descending = !ascending.get(index).copied().unwrap_or(true);
                     ordering.push(SortKey {
                         column,
-                        descending: !ascending.get(index).copied().unwrap_or(true),
-                        nulls_first: false,
+                        descending,
+                        nulls_first: nulls_first.get(index).copied().unwrap_or(descending),
                     });
                 }
                 let id = self.add(ExecOp::Sort, vec![input], Vec::new());
@@ -445,7 +447,7 @@ impl Lowerer<'_> {
                 }
                 let id = self.add(
                     ExecOp::SemiJoin {
-                        kind: JoinKind::Hash,
+                        kind: self.join_algorithm(op)?,
                         anti,
                     },
                     vec![input, sub],
@@ -579,7 +581,7 @@ impl Lowerer<'_> {
                 self.inherit_output(id, port);
                 self.bind(op, id);
             }
-            "std.insert" | "std.update" | "std.delete" | "std.merge" | "std.upsert" => {
+            "std.insert" | "std.update" | "std.delete" | "std.upsert" => {
                 self.lower_dml(op)?;
             }
             // Expression ops produce no operator; they are compiled when a
@@ -602,7 +604,9 @@ impl Lowerer<'_> {
             other => {
                 return Err(LowerError::Unsupported {
                     op: other.to_string(),
-                    hint: "covered: scan/values/filter/project/join/aggregate/sort/limit/return"
+                    hint: "covered: scan/values/filter/project/join/semi_join/setop/distinct/\
+                           distinct_on/aggregate/grouping_sets/sort/window/limit/cte/\
+                           recursive_cte/returning/dml/scalar_subquery/lateral_join"
                         .to_string(),
                 });
             }
@@ -619,7 +623,6 @@ impl Lowerer<'_> {
             "std.insert" => DmlKind::Insert,
             "std.update" => DmlKind::Update,
             "std.delete" => DmlKind::Delete,
-            "std.merge" => DmlKind::Merge,
             _ => DmlKind::Upsert,
         };
         let (table_value, input_index, predicate_index) = match kind {
@@ -1617,6 +1620,25 @@ impl Lowerer<'_> {
             _ => Err(LowerError::BadAttr {
                 op: op.name.clone(),
                 attr: name.to_string(),
+            }),
+        }
+    }
+
+    fn join_algorithm(&self, op: &Operation) -> Result<JoinKind, LowerError> {
+        match op.attrs.get("algorithm") {
+            None => Ok(JoinKind::Hash),
+            Some(Attr::Str(algorithm)) => match algorithm.to_ascii_lowercase().as_str() {
+                "hash" => Ok(JoinKind::Hash),
+                "merge" => Ok(JoinKind::Merge),
+                "nested_loop" | "nested-loop" | "nestedloop" => Ok(JoinKind::NestedLoop),
+                _ => Err(LowerError::BadAttr {
+                    op: op.name.clone(),
+                    attr: "algorithm".to_string(),
+                }),
+            },
+            Some(_) => Err(LowerError::BadAttr {
+                op: op.name.clone(),
+                attr: "algorithm".to_string(),
             }),
         }
     }

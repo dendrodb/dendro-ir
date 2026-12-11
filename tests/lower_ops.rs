@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use dendro_ir::exec_plan::{ExecOp, ExecutionPlan, FragmentId};
-use dendro_ir::lower::{lower, LowerOptions};
+use dendro_ir::lower::{lower, LowerError, LowerOptions};
 use dendro_ir::model::{Attr, Module, Type};
 use dendro_ir::scalar::Value;
 use dendro_ir::vm::{Chunk, ChunkSource, FlowControl, Runtime, Sink, Vm, VmError};
@@ -614,3 +614,120 @@ fn cross_join_lowers_with_no_key_pairs() {
 }
 
 
+
+#[test]
+fn join_algorithm_attribute_selects_the_physical_kind() {
+    let mut module = Module::new();
+    let (_func, entry) = module.add_function("q", vec![], plan_type());
+    let (_l, left) = module.add_op(entry, "std.values", vec![], vec![plan_type()], BTreeMap::new(), vec![]);
+    let (_r, right) = module.add_op(entry, "std.values", vec![], vec![plan_type()], BTreeMap::new(), vec![]);
+    let (_f0, f0) = module.add_op(entry, "std.field", vec![left[0]], vec![Type::I64], attrs(&[("col_id", Attr::Int(0))]), vec![]);
+    let (_f1, f1) = module.add_op(entry, "std.field", vec![right[0]], vec![Type::I64], attrs(&[("col_id", Attr::Int(0))]), vec![]);
+    let (_cmp, cmp) = module.add_op(entry, "std.compare", vec![f0[0], f1[0]], vec![Type::Bool], attrs(&[("op", Attr::Str("=".to_string()))]), vec![]);
+    let (_join, join) = module.add_op(
+        entry,
+        "std.join",
+        vec![left[0], right[0], cmp[0]],
+        vec![plan_type()],
+        attrs(&[("kind", Attr::Str("inner".to_string())), ("algorithm", Attr::Str("merge".to_string()))]),
+        vec![],
+    );
+    module.add_op(entry, "std.return", vec![join[0]], vec![], BTreeMap::new(), vec![]);
+
+    let plan = lower(&module, &options()).expect("join lowers");
+    let join = plan
+        .fragment(FragmentId(0))
+        .operators
+        .iter()
+        .find(|operator| matches!(operator.op, ExecOp::Join { .. }))
+        .expect("join operator");
+    assert!(matches!(
+        join.op,
+        ExecOp::Join {
+            kind: dendro_ir::exec_plan::JoinKind::Merge,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn semi_join_algorithm_attribute_is_honoured() {
+    let mut module = Module::new();
+    let (_func, entry) = module.add_function("q", vec![], plan_type());
+    let (_l, left) = module.add_op(entry, "std.values", vec![], vec![plan_type()], BTreeMap::new(), vec![]);
+    let (_r, right) = module.add_op(entry, "std.values", vec![], vec![plan_type()], BTreeMap::new(), vec![]);
+    let (_f0, f0) = module.add_op(entry, "std.field", vec![left[0]], vec![Type::I64], attrs(&[("col_id", Attr::Int(0))]), vec![]);
+    let (_f1, f1) = module.add_op(entry, "std.field", vec![right[0]], vec![Type::I64], attrs(&[("col_id", Attr::Int(0))]), vec![]);
+    let (_cmp, cmp) = module.add_op(entry, "std.compare", vec![f0[0], f1[0]], vec![Type::Bool], attrs(&[("op", Attr::Str("=".to_string()))]), vec![]);
+    let (_semi, semi) = module.add_op(
+        entry,
+        "std.semi_join",
+        vec![left[0], right[0], cmp[0]],
+        vec![plan_type()],
+        attrs(&[("algorithm", Attr::Str("nested_loop".to_string()))]),
+        vec![],
+    );
+    module.add_op(entry, "std.return", vec![semi[0]], vec![], BTreeMap::new(), vec![]);
+
+    let plan = lower(&module, &options()).expect("semi join lowers");
+    let semi = plan
+        .fragment(FragmentId(0))
+        .operators
+        .iter()
+        .find(|operator| matches!(operator.op, ExecOp::SemiJoin { .. }))
+        .expect("semi join operator");
+    assert!(matches!(
+        semi.op,
+        ExecOp::SemiJoin {
+            kind: dendro_ir::exec_plan::JoinKind::NestedLoop,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn sort_nulls_first_is_translated() {
+    let mut module = Module::new();
+    let (_func, entry) = module.add_function("q", vec![], plan_type());
+    let (_v, values) = module.add_op(entry, "std.values", vec![], vec![plan_type()], BTreeMap::new(), vec![]);
+    let (_f, field) = module.add_op(entry, "std.field", vec![values[0]], vec![Type::I64], attrs(&[("col_id", Attr::Int(0))]), vec![]);
+    let (_sort, sort) = module.add_op(
+        entry,
+        "std.sort",
+        vec![values[0], field[0]],
+        vec![plan_type()],
+        attrs(&[
+            ("asc", Attr::Str("0".to_string())),
+            ("nulls_first", Attr::Str("1".to_string())),
+        ]),
+        vec![],
+    );
+    module.add_op(entry, "std.return", vec![sort[0]], vec![], BTreeMap::new(), vec![]);
+
+    let plan = lower(&module, &options()).expect("sort lowers");
+    let sort = plan
+        .fragment(FragmentId(0))
+        .operators
+        .iter()
+        .find(|operator| matches!(operator.op, ExecOp::Sort))
+        .expect("sort operator");
+    let key = &sort.properties.as_ref().expect("ordering").ordering[0];
+    assert!(key.descending);
+    assert!(key.nulls_first);
+}
+
+#[test]
+fn std_merge_is_no_longer_accepted_by_lowering() {
+    let mut module = Module::new();
+    let (_func, entry) = module.add_function("q", vec![], plan_type());
+    let (_values_op, values) = module.add_op(entry, "std.values", vec![], vec![plan_type()], BTreeMap::new(), vec![]);
+    let (_merge, merge) = module.add_op(entry, "std.merge", vec![values[0]], vec![plan_type()], BTreeMap::new(), vec![]);
+    module.add_op(entry, "std.return", vec![merge[0]], vec![], BTreeMap::new(), vec![]);
+
+    let error = lower(&module, &options()).expect_err("std.merge is not a std op");
+    assert!(error.to_string().contains("std.merge"), "{error}");
+    let LowerError::Unsupported { hint, .. } = error else {
+        panic!("expected Unsupported, got {error:?}");
+    };
+    assert!(hint.contains("semi_join") && hint.contains("dml"), "{hint}");
+}

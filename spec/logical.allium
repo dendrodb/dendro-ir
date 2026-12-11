@@ -61,6 +61,13 @@ value JoinKind { kind: hash | merge | nested_loop }
 
 value JoinType { kind: inner | left | right | full | cross | lateral }
 
+-- ORDER BY key.  nulls_first is absolute: it is not reversed by descending.
+value SortKey {
+    column: Integer
+    descending: Boolean
+    nulls_first: Boolean
+}
+
 entity Operation {
     name: String
     operands: List<Value>
@@ -69,6 +76,7 @@ entity Operation {
     regions: List<Integer>
     join_type: JoinType?
     join_kind: JoinKind?
+    ordering: List<SortKey>?
 }
 
 entity Block {

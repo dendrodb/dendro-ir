@@ -361,6 +361,7 @@ fn compare_rows(
         let array = batch.column(key.column as usize);
         let left_value = sort_value(array, left);
         let right_value = sort_value(array, right);
+        // NULLS FIRST/LAST is absolute: direction only reverses non-NULL values.
         let ordering = match (&left_value, &right_value) {
             (SortValue::Null, SortValue::Null) => std::cmp::Ordering::Equal,
             (SortValue::Null, _) => {
@@ -377,16 +378,39 @@ fn compare_rows(
                     std::cmp::Ordering::Less
                 }
             }
-            (SortValue::Int(a), SortValue::Int(b)) => a.cmp(b),
-            (SortValue::Float(a), SortValue::Float(b)) => a.total_cmp(b),
-            (SortValue::Text(a), SortValue::Text(b)) => a.cmp(b),
-            (SortValue::Bool(a), SortValue::Bool(b)) => a.cmp(b),
+            (SortValue::Int(a), SortValue::Int(b)) => {
+                let ordering = a.cmp(b);
+                if key.descending {
+                    ordering.reverse()
+                } else {
+                    ordering
+                }
+            }
+            (SortValue::Float(a), SortValue::Float(b)) => {
+                let ordering = a.total_cmp(b);
+                if key.descending {
+                    ordering.reverse()
+                } else {
+                    ordering
+                }
+            }
+            (SortValue::Text(a), SortValue::Text(b)) => {
+                let ordering = a.cmp(b);
+                if key.descending {
+                    ordering.reverse()
+                } else {
+                    ordering
+                }
+            }
+            (SortValue::Bool(a), SortValue::Bool(b)) => {
+                let ordering = a.cmp(b);
+                if key.descending {
+                    ordering.reverse()
+                } else {
+                    ordering
+                }
+            }
             _ => return Err("arrow chunk: sort keys have mixed types".to_string()),
-        };
-        let ordering = if key.descending {
-            ordering.reverse()
-        } else {
-            ordering
         };
         if ordering != std::cmp::Ordering::Equal {
             return Ok(ordering);

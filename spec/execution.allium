@@ -37,6 +37,7 @@ value ExecOp {
     max_iterations: Integer?
 }
 
+-- nulls_first is absolute: `descending` reverses only non-NULL values.
 value SortKey {
     column: Integer
     descending: Boolean

@@ -1957,6 +1957,7 @@ fn compare_rows(left: &[Value], right: &[Value], keys: &[crate::memo::SortKey]) 
     for key in keys {
         let left = left.get(key.column as usize).unwrap_or(&Value::Null);
         let right = right.get(key.column as usize).unwrap_or(&Value::Null);
+        // NULLS FIRST/LAST is absolute: direction only reverses non-NULL values.
         let ordering = match (left.is_null(), right.is_null()) {
             (true, true) => std::cmp::Ordering::Equal,
             (true, false) => {
@@ -1973,12 +1974,14 @@ fn compare_rows(left: &[Value], right: &[Value], keys: &[crate::memo::SortKey]) 
                     std::cmp::Ordering::Less
                 }
             }
-            (false, false) => compare_values(left, right),
-        };
-        let ordering = if key.descending {
-            ordering.reverse()
-        } else {
-            ordering
+            (false, false) => {
+                let ordering = compare_values(left, right);
+                if key.descending {
+                    ordering.reverse()
+                } else {
+                    ordering
+                }
+            }
         };
         if ordering != std::cmp::Ordering::Equal {
             return ordering;
