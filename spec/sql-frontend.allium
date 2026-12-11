@@ -7,6 +7,8 @@
 
 value SqlDialect { kind: pg | mysql | sqlite }
 
+value RoundtripLevel { kind: exact | optimized | equivalent | translated }
+
 entity ParseRequest {
     dialect: SqlDialect
     sql: String
@@ -33,6 +35,17 @@ entity ParseError {
     position: Integer
 }
 
+entity Roundtrip {
+    level: RoundtripLevel
+    input_sql: String
+    output_sql: String
+}
+
+rule Level1RoundtripIsExact {
+    when: roundtrip: Roundtrip.created
+    ensures: roundtrip.level != exact or roundtrip.output_sql = roundtrip.input_sql
+}
+
 rule ParseFailureCarriesAPosition {
     when: error: ParseError.created
     ensures: error.position >= 0
@@ -53,6 +66,7 @@ open question "How are catalog-dependent decisions (schema/privileges) represent
 
 entity FrontendContract {
     requests: List<ParseRequest>
+    roundtrips: List<Roundtrip>
     asts: List<DialectAst>
     statements: List<StatementIr>
     decisions: List<AccessDecision>
@@ -63,3 +77,7 @@ rule FrontendContractTracksStatements {
     when: contract: FrontendContract.created
     ensures: contract.statements.count >= 0
 }
+
+-- sqlite/ (C and Rust rewrite) is a parse-related library/oracle, not part of
+-- the dendro-sql wire boundary.
+open question "Does Level 1 exactness include byte-identical whitespace and comments for untouched statements?"
