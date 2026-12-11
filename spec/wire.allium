@@ -26,6 +26,10 @@ entity CancelRequest {
     accepted: Boolean
 }
 
+entity PgStatementTimeout {
+    millis: Integer
+}
+
 entity BindRequest {
     statement: String
     param_count: Integer
@@ -70,6 +74,11 @@ rule PortalCursorStaysInRange {
     ensures: portal.next_row >= 0 and portal.next_row <= portal.total_rows
 }
 
+rule StatementTimeoutIsNonNegative {
+    when: timeout: PgStatementTimeout.created
+    ensures: timeout.millis >= 0
+}
+
 rule CancelOutcomeIsExplicit {
     when: request: CancelRequest.created
     ensures: request.accepted = true or request.accepted = false
@@ -104,9 +113,12 @@ open question "Which SQLSTATEs and diagnostic fields (detail/hint/position) are 
 -- Cancel (2026-12-12): CancelRequest validates pid+secret and is accepted only
 -- while the target session has a statement in flight; the session polls its
 -- cancel token and the wire layer maps the outcome to 57014. Late/idle/wrong
--- secret cancels are silently ignored. Statement timeouts and cross-node pid
--- routing are still open.
-open question "Should statement_timeout and multi-instance pid routing be part of the v1 cancel contract?"
+-- secret cancels are silently ignored.
+-- statement_timeout (2026-12-12): startup parameter in milliseconds (0/None
+-- disables); the watchdog sets the same cancel token and maps to 57014 with a
+-- distinct "statement timeout" message. idle_in_transaction timeouts and
+-- cross-node pid routing are still open.
+open question "Should idle_in_transaction_session_timeout and multi-instance pid routing be part of the v1 cancel contract?"
 
 entity WireContract {
     startups: List<Startup>
