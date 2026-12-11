@@ -142,3 +142,40 @@ allium check spec/logical.allium         # findings []
 allium check spec/execution.allium       # findings []
 allium analyse spec/*.allium             # findings []
 ```
+
+## Spec 架构缺口（2026-12-11，HTAP / SQL 网关）
+
+> 修正后的边界：dendro-ir 是 spec 源；dendro-parse 实现 SQL 解析；dendro-sql 实现
+> wire protocol。实现计划见各仓 TODO/ARCH-TODO。
+
+- [x] **A13 — wire 契约成为一等 spec**
+  - 完成（2026-12-11）：新增 `spec/wire.allium`；TLS/cancel/portal/txn status/error
+    以实体+规则建模，未决部分保留 open question。
+  - 证据：`spec/wire.allium`、`tests/spec.rs`。
+
+- [x] **A14 — SQL 前端/AST 边界成为一等 spec**
+  - 完成（2026-12-11）：新增 `spec/sql-frontend.allium`；定义 parse→AST→StatementIr→
+    access decision 的契约。
+  - 证据：`spec/sql-frontend.allium`、`tests/spec.rs`。
+
+- [ ] **A15 — canonical stack 与 spec 所有权**
+  - 现状：dendro-ir（spec/IR）、dendro-sql（wire/frontend）、dendro-parse（parser）、
+    dendro-core（独立引擎+IR）四者未收敛；dendro-sql 的 git rev 落后。
+  - 方向：ADR 明确 canonical spec/engine/wire 组合；禁止两套 IR/引擎并行演进。
+  - 验收：版本矩阵 + 依赖图 + 端到端 conformance。
+
+- [ ] **A16 — 执行/存储 host 契约**
+  - 现状：spec 把 Runtime/Storage/CommitGraph 留给宿主；产品需要明确 canonical 宿主与
+    持久化职责（WAL/CommitGraph/catalog/snapshot）。
+  - 验收：spec + ADR 定义 host 必须提供的最小接口与恢复语义。
+
+- [ ] **A17 — spec→实现可追溯性**
+  - 现状：wire/frontend spec 与 dendro-sql/dendro-parse 测试尚无命名绑定；无法自动判断
+    “实现覆盖了哪条契约”。
+  - 方向：规则/实体名 ↔ 测试名映射；conformance 矩阵进 CI。
+  - 验收：每个 spec 规则至少一个实现测试引用；缺口显式。
+
+- [ ] **A18 — 产品运维/多租户契约**
+  - 现状：spec 有 Session/Policy，但资源配额、取消、审计、metrics、SLO 没有产品级契约。
+  - 方向：在 spec 中定义 session/tenant/资源/观测边界，再落到 dendro-sql/engine。
+  - 验收：租户限流/审计/计量/取消的契约与测试。

@@ -97,3 +97,45 @@
   - 完成（2026-12-11）：网关新增 `PgHandler::execute_params`，Bind 成功后把
     SQL + `Value` 参数交给 host；参数化 SELECT 端到端测试覆盖 binary int4/timestamptz。
   - 关联：ARCH-TODO A11。
+
+---
+
+## Spec 产品化 review（2026-12-11，HTAP / SQL 网关）
+
+> 边界修正：`dendro-ir` 只定义 spec/契约；SQL 解析实现在 `dendro-parse`，
+> wire protocol 实现在 `dendro-sql`。实现类 TODO 已移到这两个仓库，本文件只保留
+> spec/跨仓契约问题。
+
+- [x] **S1 wire protocol 契约缺失**
+  - 完成（2026-12-11）：新增 `spec/wire.allium`，覆盖 startup/TLS 协商、cancel、
+    Bind/Execute、portal、ReadyForQuery 事务状态与错误码。
+  - 证据：`spec/wire.allium`、`tests/spec.rs`。
+
+- [x] **S2 SQL 前端/AST 边界契约缺失**
+  - 完成（2026-12-11）：新增 `spec/sql-frontend.allium`，定义 ParseRequest→DialectAst→
+    StatementIr→AccessDecision/ParseError 的边界与解析错误位置。
+  - 证据：`spec/sql-frontend.allium`、`tests/spec.rs`。
+
+- [x] **S3 spec 校验覆盖新契约**
+  - 完成（2026-12-11）：`tests/spec.rs` 已覆盖 4 份 spec；wire/frontend 不做 dendro-ir
+    Rust 类型对齐（实现类型在 dendro-sql/dendro-parse）。
+
+- [ ] **S4 wire 未决契约收口**
+  - 证据：`spec/wire.allium` 的 open questions：TLS 终止边界、PortalSuspended/流式、
+    SQLSTATE/diagnostic 字段、Cancel 的打断层级。
+  - 验收：每条 open question 落成 ADR + 明确规则，并删除 open question。
+
+- [ ] **S5 执行/引擎 host 契约**
+  - 证据：`spec/execution.allium` 描述 plan 契约，但产品需要明确“谁实现 Runtime/存储/
+    CommitGraph”；当前 `dendro-core` 有独立引擎，未消费 dendro-ir。
+  - 验收：定义 canonical engine 与 spec 的边界（host-owned 或 crate-owned），并写入 ADR。
+
+- [ ] **S6 跨仓版本/兼容契约**
+  - 证据：`dendro-sql` 钉 dendro-ir `fc5f852`（落后 142 commits）、dendro-parse 钉旧 rev；
+    无 AST/IR wire 版本号与兼容矩阵。
+  - 验收：AST/IR/wire 版本字段 + 三方 rev 对齐 + conformance 矩阵。
+
+- [ ] **S7 文档状态校准**
+  - 证据：`spec/README.md` 曾称“剩余差距不在 spec”；现已补 wire/frontend 两份契约，
+    但 README/PLAN 仍需说明 spec 覆盖范围与实现归属。
+  - 验收：README 明确四份 spec 的 ownership；PLAN 区分 spec/reference/product。
