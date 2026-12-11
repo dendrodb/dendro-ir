@@ -18,6 +18,7 @@ entity Startup {
 entity SslRequest {
     dialect: WireDialect
     accepted: Boolean
+    client_cert: Boolean
 }
 
 entity CancelRequest {
@@ -49,8 +50,13 @@ entity Portal {
 }
 
 entity WireError {
+    severity: String
     code: String
     message: String
+    -- v1 emits S/V/C/M only; D/H/P (detail/hint/position) stay absent.
+    detail: String?
+    hint: String?
+    position: Integer?
 }
 
 -- Responses may be buffered until Flush/Sync; Sync also clears the
@@ -94,6 +100,16 @@ rule ParseFailureCarriesASqlState {
     ensures: error.code != ""
 }
 
+rule ErrorSeverityIsErrorOrFatal {
+    when: error: WireError.created
+    ensures: error.severity = "ERROR" or error.severity = "FATAL"
+}
+
+rule ErrorDiagnosticsStayOutOfV1 {
+    when: error: WireError.created
+    ensures: error.detail = null and error.hint = null and error.position = null
+}
+
 rule ReadyForQueryReflectsTransactionState {
     when: ready: ReadyForQuery.created
     ensures: ready.status = idle or ready.status = in_transaction or ready.status = failed
@@ -102,13 +118,21 @@ rule ReadyForQueryReflectsTransactionState {
 -- TLS (2026-12-12): when the gateway has a rustls ServerConfig it answers
 -- SSLRequest with 'S' and upgrades in-place; otherwise it answers 'N' and
 -- continues in plaintext. GSSENCRequest stays 'N'.
-open question "Are mTLS client certificates, SNI/multi-cert selection and hot certificate rotation in scope for v1?"
+-- v1 TLS is server-authenticated only: no mTLS client certificates,
+-- SNI/multi-cert selection or hot certificate rotation (ADR-003).
+rule TlsV1IsServerAuthenticated {
+    when: request: SslRequest.created
+    ensures: request.client_cert = false
+}
 
 -- PortalSuspended (2026-12-12): Execute(max_rows>0) streams at most max_rows
 -- DataRows, emits PortalSuspended ('s') when rows remain, and resumes from the
 -- portal cursor. The engine may still materialize the first result internally.
 
-open question "Which SQLSTATEs and diagnostic fields (detail/hint/position) are part of the wire contract?"
+-- SQLSTATE (2026-12-12): v1 emits a fixed error envelope S/V/C/M.
+-- Protocol-generated states: 08P01, 28000, 28P01, 26000, 0A000, 57014, 22023;
+-- engine errors pass their own SQLSTATE through unchanged (ADR-003).
+-- detail/hint/position are not part of v1 and stay absent.
 
 -- Cancel (2026-12-12): CancelRequest validates pid+secret and is accepted only
 -- while the target session has a statement in flight; the session polls its
@@ -118,7 +142,13 @@ open question "Which SQLSTATEs and diagnostic fields (detail/hint/position) are 
 -- disables); the watchdog sets the same cancel token and maps to 57014 with a
 -- distinct "statement timeout" message. idle_in_transaction timeouts and
 -- cross-node pid routing are still open.
-open question "Should idle_in_transaction_session_timeout and multi-instance pid routing be part of the v1 cancel contract?"
+-- v1 cancel is in-process only (pid+secret per session, ADR-003);
+-- idle_in_transaction_session_timeout and multi-instance pid routing are
+-- explicitly out of scope. Hosts may add them above the wire contract.
+rule CancelTargetsAnInProcessSession {
+    when: request: CancelRequest.created
+    ensures: request.pid > 0
+}
 
 entity WireContract {
     startups: List<Startup>
@@ -227,8 +257,11 @@ rule MysqlPreparedIdIsPositive {
 -- TINY/MEDIUM/LONG_BLOB params and DECIMAL/NEWDECIMAL params (text-preserving)
 -- are supported; DECIMAL result columns, unsigned BIGINT beyond i64 and
 -- FOR_UPDATE/SCROLLABLE cursors remain explicit unsupported.
-open question "Should MySQL wire add DECIMAL result columns and FOR_UPDATE/SCROLLABLE cursors in v1?"
+-- v1 MySQL result columns stay in the supported ColType set (no DECIMAL
+-- result column); DECIMAL/NEWDECIMAL parameters decode as text. Cursors are
+-- read-only: FOR_UPDATE/SCROLLABLE flags are explicit rejects (ADR-003).
 
 -- COPY, LISTEN, UNLISTEN and NOTIFY are outside the v1 wire surface: the PG
 -- gateway rejects them with SQLSTATE 0A000 before calling the engine.
-open question "Should COPY and LISTEN/NOTIFY enter the v1 contract, or stay explicit 0A000 rejects?"
+-- COPY and LISTEN/NOTIFY stay out of the v1 command surface: the gateway
+-- rejects them with 0A000 before reaching the engine (ADR-003).

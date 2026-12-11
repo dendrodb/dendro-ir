@@ -120,17 +120,15 @@
   - 完成（2026-12-11）：`tests/spec.rs` 已覆盖 4 份 spec；wire/frontend 不做 dendro-ir
     Rust 类型对齐（实现类型在 dendro-gate/dendro-parse）。
 
-- [ ] **S4 wire 未决契约收口**
-  - 进展（2026-12-12）：PortalSuspended 已收口——Execute(max_rows>0) 发送 `'s'`、
-    portal 游标续传；spec 已删除该 open question 并新增 Execute/Portal 规则。
-  - TLS 已收口（2026-12-12）：PG 配置 rustls 时 SSLRequest→'S' 原地升级；
-    MySQL 配置 TLS 时宣告 CLIENT_SSL，SSLRequest 后立即原地升级。未配置时
-    分别保持 'N'/ERR 1043。GSSENC 仍 'N'。
-  - Cancel 已收口（2026-12-12）：pid+secret 校验、仅 in-flight 生效、token 按语句消费、
-    57014 映射；statement_timeout/跨节点路由仍开放。
-  - statement_timeout 已收口（2026-12-12）：startup 参数/配置、watchdog、57014 超时文案。
-  - 剩余 open questions：SQLSTATE/diagnostic 字段、idle_in_transaction/跨节点取消。
-  - 验收：剩余每条 open question 落成 ADR + 明确规则，并删除 open question。
+- [x] **S4 wire 未决契约收口**
+  - 完成（2026-12-12）：ADR-003 逐条决定并删除全部 open question：
+    错误信封固定 S/V/C/M（D/H/P 不发）、TLS 仅服务端认证、取消为进程内
+    pid+secret（idle_in_transaction/跨实例路由不在 v1）、MySQL 无 DECIMAL 结果列
+    且游标只读、COPY/LISTEN 保持 0A000。
+  - spec 新增规则：`ErrorSeverityIsErrorOrFatal`、`ErrorDiagnosticsStayOutOfV1`、
+    `TlsV1IsServerAuthenticated`、`CancelTargetsAnInProcessSession`；
+    `allium check/analyse` findings 为空。
+  - 证据：`spec/wire.allium`、`docs/ADR-003-wire-v1-scope.md`。
 
 - [ ] **S5 执行/引擎 host 契约**
   - 证据：`spec/execution.allium` 描述 plan 契约，但产品需要明确“谁实现 Runtime/存储/
