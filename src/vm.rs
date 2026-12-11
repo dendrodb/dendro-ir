@@ -675,8 +675,12 @@ fn eval_operator(
                 let left_width = input_width(fragment, operator.inputs[0], &left);
                 let right_width = input_width(fragment, operator.inputs[1], &right);
                 builtin_join(operator, left, right, *join_type, left_width, right_width)?
-            } else {
+            } else if *join_type == JoinType::Inner {
                 runtime.join(operator, left, right)?
+            } else {
+                return Err(format!(
+                    "vm: outer join with {kind:?} requires a host runtime that implements it"
+                ));
             }
         }
         ExecOp::Aggregate { kind, mode } => {
@@ -2521,7 +2525,12 @@ fn eval_operator_arrow(
                 out
             }
         }
-        ExecOp::Join { .. } => {
+        ExecOp::Join { join_type, .. } => {
+            if *join_type != JoinType::Inner {
+                return Err(
+                    "arrow vm: outer/cross/lateral join requires host runtime support".to_string(),
+                );
+            }
             if operator.inputs.len() != 2 {
                 return Err("arrow vm: join requires two inputs".to_string());
             }

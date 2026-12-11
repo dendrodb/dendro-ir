@@ -80,6 +80,15 @@ impl Sink for CollectSink {
 }
 
 fn plan(join_type: JoinType, pairs: &[u32], schemas: bool) -> ExecutionPlan {
+    plan_kind(join_type, JoinKind::Hash, pairs, schemas)
+}
+
+fn plan_kind(
+    join_type: JoinType,
+    kind: JoinKind,
+    pairs: &[u32],
+    schemas: bool,
+) -> ExecutionPlan {
     let mut fragment = Fragment::new(FragmentId(0));
     let left = fragment.add_operator(ExecOp::Source(SourceKind::CurrentPoint));
     let right = fragment.add_operator(ExecOp::Source(SourceKind::Values));
@@ -93,10 +102,7 @@ fn plan(join_type: JoinType, pairs: &[u32], schemas: bool) -> ExecutionPlan {
         fragment.operator_mut(left).output = Some(schema());
         fragment.operator_mut(right).output = Some(schema());
     }
-    let join = fragment.add_operator(ExecOp::Join {
-        kind: JoinKind::Hash,
-        join_type,
-    });
+    let join = fragment.add_operator(ExecOp::Join { kind, join_type });
     fragment.operator_mut(join).inputs = vec![PortRef::new(left, 0), PortRef::new(right, 0)];
     fragment.operator_mut(join).payload = pairs.to_vec();
     let sink = fragment.add_operator(ExecOp::Sink(SinkKind::Result));
@@ -271,4 +277,18 @@ fn empty_inputs_use_the_schema_width_for_null_padding() {
             vec![Value::Int(2), Value::Text("b".into()), Value::Null, Value::Null],
         ]
     );
+}
+
+#[test]
+fn non_hash_outer_join_is_an_explicit_boundary() {
+    let plan = plan_kind(JoinType::Left, JoinKind::NestedLoop, &[0, 0], true);
+    let mut runtime = JoinRuntime {
+        left: vec![row(1, "a")],
+        right: vec![row(2, "x")],
+    };
+    let mut sink = CollectSink::default();
+    let error = Vm::new()
+        .execute_dag(&plan, FragmentId(0), &mut runtime, &mut sink)
+        .expect_err("non-hash outer join needs a host runtime");
+    assert!(error.contains("requires a host runtime"), "{error}");
 }

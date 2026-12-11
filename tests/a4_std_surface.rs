@@ -80,6 +80,14 @@ impl Runtime for Rows {
     fn project(&mut self, _operator: &dendro_ir::exec_plan::Operator, chunk: Chunk) -> Result<Chunk, VmError> {
         Ok(chunk)
     }
+
+    fn dml(
+        &mut self,
+        _operator: &dendro_ir::exec_plan::Operator,
+        input: Vec<Chunk>,
+    ) -> Result<Vec<Chunk>, VmError> {
+        Ok(input)
+    }
 }
 
 #[derive(Default)]
@@ -468,4 +476,155 @@ fn json_get_and_array_index_run_through_projects() {
     let plan = lower(&module, &options()).expect("array ops lower");
     let rows = run(&plan, vec![Chunk::new(vec![vec![Value::Int(0)]]).unwrap()], false);
     assert_eq!(rows, vec![vec![Value::Int(2)]]);
+}
+
+#[test]
+fn returning_projects_a_dml_token() {
+    let mut module = Module::new();
+    let (_func, entry) = module.add_function("q", vec![], plan_type());
+    let (_table_op, table) = module.add_op(
+        entry,
+        "std.table",
+        vec![],
+        vec![Type::Table("users".into())],
+        attrs(&[("name", Attr::Str("users".into()))]),
+        vec![],
+    );
+    let (_values_op, values) = module.add_op(
+        entry,
+        "std.values",
+        vec![],
+        vec![rel1()],
+        attrs(&[("types", Attr::Str("i64".into()))]),
+        vec![],
+    );
+    let (_insert_op, insert) = module.add_op(
+        entry,
+        "std.insert",
+        vec![table[0], values[0]],
+        vec![Type::Token],
+        BTreeMap::new(),
+        vec![],
+    );
+    let (_field_op, field) = module.add_op(
+        entry,
+        "std.field",
+        vec![values[0]],
+        vec![Type::I64],
+        attrs(&[("col_id", Attr::Int(0))]),
+        vec![],
+    );
+    let (_returning_op, returning) = module.add_op(
+        entry,
+        "std.returning",
+        vec![insert[0], field[0]],
+        vec![rel1()],
+        BTreeMap::new(),
+        vec![],
+    );
+    module.add_op(entry, "std.return", vec![returning[0]], vec![], BTreeMap::new(), vec![]);
+
+    let options = LowerOptions {
+        table_ids: BTreeMap::from([("users".to_string(), 7u32)]),
+        columns: BTreeMap::from([(0u32, 0u32)]),
+        ..LowerOptions::default()
+    };
+    let plan = lower(&module, &options).expect("insert + returning lowers");
+    let operators = &plan.fragment(FragmentId(0)).operators;
+    assert!(operators.iter().any(|operator| matches!(operator.op, ExecOp::Dml(_))));
+    assert!(operators.iter().any(|operator| matches!(operator.op, ExecOp::Project)));
+
+    let rows = run(
+        &plan,
+        vec![Chunk::new(vec![vec![Value::Int(11), Value::Int(12)]]).unwrap()],
+        false,
+    );
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0], vec![Value::Int(11)]);
+}
+
+fn rel_ii() -> Type {
+    Type::Rel(RelType::new([
+        ColumnType::required("a", Type::I64),
+        ColumnType::required("b", Type::I64),
+    ]))
+}
+
+fn grouping_sets_module(sets: &str) -> Module {
+    let mut module = Module::new();
+    let (_func, entry) = module.add_function("q", vec![], plan_type());
+    let (_values_op, values) = module.add_op(
+        entry,
+        "std.values",
+        vec![],
+        vec![rel_ii()],
+        attrs(&[("types", Attr::Str("i64,i64".into()))]),
+        vec![],
+    );
+    let (_a_op, a) = module.add_op(
+        entry,
+        "std.field",
+        vec![values[0]],
+        vec![Type::I64],
+        attrs(&[("col_id", Attr::Int(0))]),
+        vec![],
+    );
+    let (_b_op, b) = module.add_op(
+        entry,
+        "std.field",
+        vec![values[0]],
+        vec![Type::I64],
+        attrs(&[("col_id", Attr::Int(1))]),
+        vec![],
+    );
+    let (_grouping_op, grouping) = module.add_op(
+        entry,
+        "std.grouping_sets",
+        vec![values[0], a[0], b[0]],
+        vec![rel_ii()],
+        attrs(&[
+            ("keys_len", Attr::Int(2)),
+            ("aggs", Attr::Str("count:*".into())),
+            ("sets", Attr::Str(sets.into())),
+        ]),
+        vec![],
+    );
+    module.add_op(entry, "std.return", vec![grouping[0]], vec![], BTreeMap::new(), vec![]);
+    module
+}
+
+#[test]
+fn grouping_sets_cube_and_explicit_sets() {
+    let input = vec![Chunk::new(vec![
+        vec![Value::Int(1), Value::Int(2)],
+        vec![Value::Int(10), Value::Int(20)],
+    ])
+    .unwrap()];
+
+    let cube = lower(&grouping_sets_module("cube"), &options()).expect("cube lowers");
+    let cube_rows = run(&cube, input.clone(), false);
+    assert_eq!(cube_rows.len(), 7, "2+2+2 grouped rows + 1 total");
+
+    let explicit = lower(&grouping_sets_module("0;1;"), &options()).expect("explicit lowers");
+    let explicit_rows = run(&explicit, input, false);
+    assert_eq!(explicit_rows.len(), 5, "2+2 grouped rows + 1 total");
+}
+
+#[test]
+fn grouping_sets_rejects_out_of_range_keys() {
+    let error = lower(&grouping_sets_module("2"), &options()).expect_err("key 2 is invalid");
+    assert!(error.to_string().contains("out of range"), "{error}");
+}
+
+#[test]
+fn json_get_indexes_arrays() {
+    let value = dendro_ir::scalar::apply_builtin(
+        "json_get",
+        &[
+            Value::Json("{\"a\":[10,20]}".into()),
+            Value::Text("a.1".into()),
+        ],
+    )
+    .expect("array path");
+    assert_eq!(value, Value::Int(20));
 }

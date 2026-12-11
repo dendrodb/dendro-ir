@@ -537,10 +537,14 @@ fn json_get(document: &str, path: &str) -> Result<Value, String> {
         serde_json::from_str(document).map_err(|error| format!("json_get: {error}"))?;
     if !path.is_empty() {
         for segment in path.split('.') {
-            current = current
-                .get(segment)
-                .cloned()
-                .ok_or_else(|| format!("json_get: path `{path}` not found"))?;
+            current = match &current {
+                serde_json::Value::Array(items) => segment
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|index| items.get(index).cloned()),
+                _ => current.get(segment).cloned(),
+            }
+            .ok_or_else(|| format!("json_get: path `{path}` not found"))?;
         }
     }
     Ok(match current {
