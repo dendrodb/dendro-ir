@@ -105,18 +105,19 @@ fn binary_result_format_returns_network_order_values() {
 }
 
 #[test]
-fn binary_parameter_formats_are_rejected() {
+fn binary_parameter_formats_are_accepted() {
     let mut payload = Vec::new();
     payload.extend(b"p1\0");
     payload.extend(b"s1\0");
     payload.extend(1i16.to_be_bytes());
     payload.extend(1i16.to_be_bytes());
     payload.extend(0i16.to_be_bytes());
+    payload.extend(0i16.to_be_bytes());
     let mut frame = vec![b'B'];
     frame.extend(((payload.len() + 4) as i32).to_be_bytes());
     frame.extend(payload);
-    let error = dendro_ir::pg::decode_frontend(&frame).expect_err("binary format");
-    assert!(error.contains("binary"), "{error}");
+    let (message, _) = dendro_ir::pg::decode_frontend(&frame).expect("binary bind");
+    assert!(matches!(message, dendro_ir::pg::PgMessage::Bind { .. }));
 }
 
 #[test]

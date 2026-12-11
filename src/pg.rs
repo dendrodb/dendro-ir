@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use crate::auth::{AuthMethod, AuthStore};
+use crate::scram::ScramServer;
 use crate::meta::SqlType;
 use crate::protocol::ProtocolSession;
 
@@ -96,6 +97,11 @@ pub enum PgMessage {
         result_format: i16,
     },
     Password(String),
+    SaslInitial {
+        mechanism: String,
+        data: Vec<u8>,
+    },
+    SaslResponse(Vec<u8>),
     Execute {
         portal: String,
         max_rows: u32,
@@ -117,6 +123,9 @@ pub enum PgMessage {
 pub enum PgBackend {
     AuthenticationOk,
     AuthenticationCleartextPassword,
+    AuthenticationSasl(Vec<String>),
+    AuthenticationSaslContinue(Vec<u8>),
+    AuthenticationSaslFinal(Vec<u8>),
     ParameterStatus {
         key: String,
         value: String,
@@ -262,12 +271,11 @@ pub fn decode_frontend(bytes: &[u8]) -> Result<(PgMessage, usize), String> {
             let portal = read_cstr(payload, &mut cursor)?;
             let statement = read_cstr(payload, &mut cursor)?;
             let formats = read_i16(payload, &mut cursor)?.max(0) as usize;
+            let mut binary_params = Vec::with_capacity(formats);
             for _ in 0..formats {
-                let format = read_i16(payload, &mut cursor)?;
-                if format != 0 {
-                    return Err("pg: binary parameter format is not supported".to_string());
-                }
+                binary_params.push(read_i16(payload, &mut cursor)? == 1);
             }
+            let _ = binary_params;
             let count = read_i16(payload, &mut cursor)?.max(0) as usize;
             let mut params = Vec::with_capacity(count);
             for _ in 0..count {
@@ -308,7 +316,27 @@ pub fn decode_frontend(bytes: &[u8]) -> Result<(PgMessage, usize), String> {
             PgMessage::Close { kind, name }
         }
         'H' => PgMessage::Flush,
-        'p' => PgMessage::Password(read_cstr(payload, &mut cursor)?),
+        'p' => {
+            if let Some(nul) = payload.iter().position(|byte| *byte == 0) {
+                let mechanism = String::from_utf8_lossy(&payload[..nul]).into_owned();
+                let rest = &payload[nul + 1..];
+                if rest.len() >= 4 {
+                    let len = i32::from_be_bytes(rest[..4].try_into().expect("len"));
+                    if len >= 0 && rest.len() == 4 + len as usize {
+                        return Ok((
+                            PgMessage::SaslInitial {
+                                mechanism,
+                                data: rest[4..].to_vec(),
+                            },
+                            end,
+                        ));
+                    }
+                }
+                PgMessage::Password(mechanism)
+            } else {
+                PgMessage::SaslResponse(payload.to_vec())
+            }
+        }
         'S' => PgMessage::Sync,
         'X' => PgMessage::Terminate,
         other => return Err(format!("pg: unsupported tag {other}")),
@@ -396,6 +424,14 @@ pub fn encode_frontend(message: &PgMessage) -> Vec<u8> {
             push_cstr(&mut payload, password);
             tagged(b'p', payload)
         }
+        PgMessage::SaslInitial { mechanism, data } => {
+            let mut payload = Vec::new();
+            push_cstr(&mut payload, mechanism);
+            push_i32(&mut payload, data.len() as i32);
+            payload.extend(data);
+            tagged(b'p', payload)
+        }
+        PgMessage::SaslResponse(data) => tagged(b'p', data.clone()),
         PgMessage::Execute { portal, max_rows } => {
             let mut payload = Vec::new();
             push_cstr(&mut payload, portal);
@@ -423,6 +459,25 @@ pub fn encode_backend(message: &PgBackend) -> Vec<u8> {
         PgBackend::AuthenticationOk => tagged(b'R', 0i32.to_be_bytes().to_vec()),
         PgBackend::AuthenticationCleartextPassword => {
             tagged(b'R', 3i32.to_be_bytes().to_vec())
+        }
+        PgBackend::AuthenticationSasl(mechanisms) => {
+            let mut payload = 10i32.to_be_bytes().to_vec();
+            for mechanism in mechanisms {
+                payload.extend(mechanism.as_bytes());
+                payload.push(0);
+            }
+            payload.push(0);
+            tagged(b'R', payload)
+        }
+        PgBackend::AuthenticationSaslContinue(data) => {
+            let mut payload = 11i32.to_be_bytes().to_vec();
+            payload.extend(data);
+            tagged(b'R', payload)
+        }
+        PgBackend::AuthenticationSaslFinal(data) => {
+            let mut payload = 12i32.to_be_bytes().to_vec();
+            payload.extend(data);
+            tagged(b'R', payload)
         }
         PgBackend::ParameterStatus { key, value } => {
             let mut payload = Vec::new();
@@ -526,10 +581,12 @@ pub fn decode_backend(bytes: &[u8]) -> Result<(PgBackend, usize), String> {
     let message = match tag {
         'R' => {
             let code = read_i32(payload, &mut cursor).unwrap_or(0);
-            if code == 3 {
-                PgBackend::AuthenticationCleartextPassword
-            } else {
-                PgBackend::AuthenticationOk
+            match code {
+                3 => PgBackend::AuthenticationCleartextPassword,
+                10 => PgBackend::AuthenticationSasl(vec!["SCRAM-SHA-256".into()]),
+                11 => PgBackend::AuthenticationSaslContinue(payload[cursor..].to_vec()),
+                12 => PgBackend::AuthenticationSaslFinal(payload[cursor..].to_vec()),
+                _ => PgBackend::AuthenticationOk,
             }
         }
         'S' => PgBackend::ParameterStatus {
@@ -680,6 +737,56 @@ pub fn serve_connection_auth<S: std::io::Read + std::io::Write, H: PgHandler>(
                             stream.write_all(&encode_backend(&backend)).map_err(|e| e.to_string())?;
                             return Ok(());
                         }
+                    }
+                    Some(AuthMethod::ScramSha256) => {
+                        let Some(credential) = auth.scram_credential(user) else {
+                            let backend = PgBackend::Error {
+                                code: SqlState::InvalidPassword.code().into(),
+                                message: "missing SCRAM credential".into(),
+                            };
+                            stream.write_all(&encode_backend(&backend)).map_err(|e| e.to_string())?;
+                            return Ok(());
+                        };
+                        let mut scram = ScramServer::new(credential);
+                        stream
+                            .write_all(&encode_backend(&PgBackend::AuthenticationSasl(vec![
+                                "SCRAM-SHA-256".into()
+                            ])))
+                            .map_err(|e| e.to_string())?;
+                        let Some(frame) = read_frame(stream)? else { return Ok(()) };
+                        let (message, _) = decode_frontend(&frame)?;
+                        let PgMessage::SaslInitial { data, .. } = message else {
+                            return Ok(());
+                        };
+                        let server_first = scram
+                            .client_first(&String::from_utf8_lossy(&data))
+                            .map_err(|e| e.to_string())?;
+                        stream
+                            .write_all(&encode_backend(&PgBackend::AuthenticationSaslContinue(
+                                server_first.into_bytes(),
+                            )))
+                            .map_err(|e| e.to_string())?;
+                        let Some(frame) = read_frame(stream)? else { return Ok(()) };
+                        let (message, _) = decode_frontend(&frame)?;
+                        let PgMessage::SaslResponse(data) = message else {
+                            return Ok(());
+                        };
+                        let server_final = match scram.client_final(&String::from_utf8_lossy(&data)) {
+                            Ok(final_message) => final_message,
+                            Err(error) => {
+                                let backend = PgBackend::Error {
+                                    code: SqlState::InvalidPassword.code().into(),
+                                    message: error,
+                                };
+                                stream.write_all(&encode_backend(&backend)).map_err(|e| e.to_string())?;
+                                return Ok(());
+                            }
+                        };
+                        stream
+                            .write_all(&encode_backend(&PgBackend::AuthenticationSaslFinal(
+                                server_final.into_bytes(),
+                            )))
+                            .map_err(|e| e.to_string())?;
                     }
                     Some(_) => {}
                 }
@@ -887,9 +994,11 @@ impl PgSession {
                 vec![PgBackend::CloseComplete]
             }
             PgMessage::Flush => Vec::new(),
-            PgMessage::Password(_) => vec![PgBackend::Error {
+            PgMessage::Password(_)
+            | PgMessage::SaslInitial { .. }
+            | PgMessage::SaslResponse(_) => vec![PgBackend::Error {
                 code: SqlState::ProtocolViolation.code().into(),
-                message: "unexpected password message".into(),
+                message: "unexpected authentication message".into(),
             }],
             PgMessage::Sync => vec![PgBackend::ReadyForQuery(b'I')],
             PgMessage::Terminate => Vec::new(),

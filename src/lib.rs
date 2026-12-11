@@ -77,6 +77,7 @@ pub mod scram;
 pub mod security;
 pub mod schema_std_gen;
 pub mod telemetry;
+pub mod tls;
 pub mod text;
 pub mod txn;
 pub mod txn_protocol;

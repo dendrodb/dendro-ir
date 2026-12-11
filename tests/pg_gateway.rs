@@ -4,6 +4,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 
 use dendro_ir::auth::AuthStore;
+use dendro_ir::crypto::{base64_decode, base64_encode, hmac_sha256, pbkdf2_sha256, sha256};
 use dendro_ir::pg::{
     decode_backend, encode_frontend, serve_connection, serve_connection_auth, PgBackend,
     PgField, PgHandler, PgMessage,
