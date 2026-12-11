@@ -137,11 +137,17 @@ entity MysqlPreparedStatement {
     column_count: Integer
 }
 
+entity MysqlLongData {
+    stmt_id: Integer
+    param_id: Integer
+}
+
 entity MysqlContract {
     greetings: List<MysqlGreeting>
     handshakes: List<MysqlHandshake>
     commands: List<MysqlCommand>
     prepared: List<MysqlPreparedStatement>
+    long_data: List<MysqlLongData>
 }
 
 rule MysqlGreetingIsV10 {
@@ -164,6 +170,11 @@ rule MysqlContractTracksCommands {
     ensures: contract.commands.count >= 0
 }
 
+rule MysqlLongDataTargetsAValidParam {
+    when: data: MysqlLongData.created
+    ensures: data.stmt_id >= 1 and data.param_id >= 0
+}
+
 rule MysqlPreparedIdIsPositive {
     when: stmt: MysqlPreparedStatement.created
     ensures: stmt.stmt_id >= 1
@@ -172,5 +183,7 @@ rule MysqlPreparedIdIsPositive {
 -- 2026-12-12: COM_STMT_PREPARE/EXECUTE/CLOSE/RESET baseline implemented;
 -- optional TLS implemented (CLIENT_SSL advertised + SSLRequest triggers an
 -- immediate in-place TLS upgrade, no textual answer byte).
--- COM_STMT_SEND_LONG_DATA and COM_STMT_FETCH remain explicit unsupported.
-open question "Should MySQL wire add COM_STMT_SEND_LONG_DATA and COM_STMT_FETCH in v1?"
+-- 2026-12-12: COM_STMT_SEND_LONG_DATA implemented (chunked buffers, EXECUTE
+-- skips long-data values, buffers consumed once). COM_STMT_FETCH/cursors and
+-- TINY/MEDIUM/LONG_BLOB long-data types remain explicit unsupported.
+open question "Should MySQL wire add COM_STMT_FETCH/cursors and the BLOB long-data variants in v1?"
