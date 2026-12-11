@@ -1,0 +1,42 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install llvm-tblgen
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm
+          sudo ln -sf "$(ls /usr/bin/llvm-tblgen-* | head -n1)" /usr/local/bin/llvm-tblgen
+      - name: Vendor manifest
+        run: bash scripts/check-vendor.sh
+      - name: Tests
+        run: cargo test --locked
+      - name: Generated artifacts are current
+        run: |
+          cargo run -p dendro-tblgen -- --check
+          cargo run --bin regen-ops -- --check
+          cargo run --bin regen-caps -- --check
+
+  offline:
+    # Registry crates come from the Actions cache; the vendored subset is in-tree.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ hashFiles('Cargo.lock') }}
+      - run: cargo fetch --locked
+      - run: cargo test --locked --offline

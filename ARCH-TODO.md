@@ -1,0 +1,109 @@
+# ARCH-TODO — 架构层级问题（dendro-ir）
+
+- 基线：`main` @ `6565ca4`（2026-12-11 开始）
+- 本轮完成：2026-12-11
+- 一般问题见 [TODO.md](TODO.md)
+- allium：`spec/logical.allium`、`spec/execution.allium` 已同步；`allium check/analyse` findings 为空
+- 验证：`cargo test --offline --locked` 全绿；`dendro-tblgen/regen-ops/regen-caps --check` 通过；
+  `scripts/check-vendor.sh` 通过
+
+## A1 — 外连接与 join 语义未进入 IR 模型
+
+- [x] **补全 join kind 的语义建模**
+  - 已做：`ExecOp::Join { kind, join_type }`，`JoinType = inner/left/right/full/cross/lateral`；
+    lowering 读取 `std.join.kind`（含 `left_outer` 等别名）；VM 实现 hash 外连接、NULL padding、
+    NULL key 不匹配、cross/lateral 笛卡尔积；bitcode/text/spec 同步。
+  - 证据：`src/exec_plan.rs`、`src/vm.rs::builtin_join`、`src/lower.rs::join_type`、
+    `tests/vm_outer_join.rs`、`tests/lower_ops.rs`、`spec/execution.allium::JoinType`。
+  - 边界：内建算法仍为 hash；merge/nested-loop 外连接由 host runtime 负责。
+
+## A2 — 递归 CTE 的执行架构未定
+
+- [x] **定义迭代执行契约**
+  - 已做：`ExecOp::RecursiveCte { max_iterations }` + `SourceKind::RecursiveInput`；
+    step region 的块参数映射到递归输入源；VM 用固定点迭代 + 全行去重 + 迭代上限；
+    lower 校验单 block/单参数；bitcode/text/spec 同步。
+  - 证据：`src/vm.rs::RecursiveCte`、`src/lower.rs::std.recursive_cte`、
+    `tests/recursive_cte.rs`（固定点、上限、lowering 形状）、`spec/execution.allium`。
+  - 边界：step 的相关外层引用会按迭代重算，尚未做增量/半朴素优化。
+
+## A3 — DDL 与事务仍在 SSA IR 之外
+
+- [x] **确定 catalog/txn 与 IR 的正式边界**
+  - 决策：catalog/txn 是第二层契约，不引入 SSA op（ADR-001）。
+  - 已做：`docs/ADR-catalog-txn-boundary.md`；spec 增加 `DdlStatement.schema_change`
+    与 `AlterTableCarriesASchemaChange` / `CommitCarriesDdlAndRowChanges`；
+    `ddl_history` 保留 DDL 提交顺序（CREATE 先于 ALTER，修正 `ddl_at` 的排序丢失）；
+    新增 DDL+DML 同图提交/合并、catalog 校验、SSA 不注册 DDL op 的测试。
+  - 证据：`tests/catalog_txn_boundary.rs`、`src/txn.rs::ddl_history`、`spec/execution.allium`。
+
+## A4 — 表达式/关系表达力缺口
+
+- [x] **补齐 std 层缺失的 SQL 构造**
+  - 已做 std op：`std.distinct_on`、`std.returning`、`std.grouping_sets`（rollup/cube/显式集合，
+    lowering 展开为多 Aggregate + Union）、`std.lateral_join`（非相关右侧）、
+    `std.scalar_subquery`（非相关，取首行）、`std.json_get`、`std.array_index`、`std.array_literal`。
+  - 类型/值：`Type::Json/Array`、`Value::Json/Array`；bitcode/WAL/flow/vector/pretty/sexp 全链路编码。
+  - 证据：`tests/a4_std_surface.rs`、`tools/tblgen/std.td`、`src/lower.rs`、`src/vm.rs`、
+    `src/scalar.rs::json_get/array_index`、spec 中的 5 条 invariant。
+  - 边界：相关标量子查询与相关 LATERAL 显式 Unsupported；Arrow 列式暂不支持 Array；
+    JSON path 仅支持点分键。
+
+## A5 — 跨方言 legalize 未闭环
+
+- [x] **实现 lossy/exact recipe 执行层**
+  - 已做：新增 recipe ops `pg.insert_on_conflict`、`sqlite.on_conflict`、`mysql.row_number`、
+    `sqlite.row_number`；`legalize_apply` 对 Exact/Lossy 均执行模块级重命名，
+    lossy 需策略允许且保留 `report.lossy`；hint 的 Lossy 翻译（sqlite.indexed_by → mysql.index_hint）。
+  - 证据：`src/legalize.rs`、`ops/*.td`、`tests/legalize_apply.rs`（exact/lossy/hint 三例）。
+  - 边界：SQL 发射仍是 P4b2；recipe 只改写 op 名与 origin。
+
+## A6 — 新旧 schema 双轨并存
+
+- [x] **收敛到单一 op 注册表**
+  - 已做：删除 `src/schema_gen.rs`（`dendro.*`）与 `tests/schema_gen.rs`；
+    `--target dendro-ir` 必须显式 `--out`；移除 `std.column/binary/unary/const` 及能力表条目；
+    重新生成 `schema_std_gen`、`std.gen.rs`、fixture、`ops_gen`、`caps_gen`；
+    新增能力表引用必须命中注册表的 parity 测试。
+  - 证据：`tools/tblgen/std.td`、`tests/std_parity.rs::capability_tables_reference_only_registered_ops`、
+    `tools/tblgen/README.md`、`docs/DESIGN-ir-expression.md`。
+
+## A7 — H46–H51 生产对齐仍是参考切片
+
+- [x] **把“参考实现”和“产品契约”分开**
+  - 已做：`docs/DESIGN-h46-h51.md` 增加状态矩阵（production/partial/reference/mechanism），
+    测试引用改为真实文件；H47 SCRAM/TLS 标记为生产切片，H46 binary 绑定、H48 joint consensus、
+    H49 云 SDK、H50 冻结格式、H51 数值基线均显式标注边界。
+  - 证据：`tests/h46_h51_status.rs`（代码/测试/非目标机器校验）、`src/tls.rs`、`src/raft07.rs`。
+
+## A8 — 依赖供应策略：vendor + patch stub
+
+- [x] **确定可复现且可维护的依赖来源**
+  - 已做：混合 vendor 决策（全量 `cargo vendor` 实测 316 MB，不入库）；
+    `vendor/MANIFEST.md` 记录来源/版本/许可/kind；`docs/DEPENDENCIES.md` 记录升级、CVE、复现流程；
+    `scripts/check-vendor.sh` 校验 path 依赖/清单/许可证/离线 metadata；
+    `scripts/sync-vendor.sh` 从 crates.io 下载并按 sha256 校验；
+    `.github/workflows/ci.yml` 增加测试、生成物校验与离线作业。
+  - 证据：`vendor/MANIFEST.md`、`docs/DEPENDENCIES.md`、`scripts/*`、`tests/vendor_manifest.rs`。
+  - 边界：完整离线构建依赖 Actions 的 registry 缓存；316 MB 全量 vendor 被明确否决。
+
+## A9 — spec 对语义缺口的约束力不足
+
+- [x] **让 allium spec 覆盖行为而非仅结构**
+  - 已做：`Operation` 增加 regions/join type；新增 invariant：
+    RecursiveCtesHaveOneRegion、ScalarSubqueriesHaveOneRegion、GroupingSetsCarryTheirSetSpec、
+    DistinctOnHasKeys、JsonGetTakesDocumentAndPath；负例测试绑定 missing region / missing sets。
+  - 证据：`spec/logical.allium`、`tests/a4_std_surface.rs`、`allium check/analyse` findings 为空。
+
+## 本轮验证记录（2026-12-11）
+
+```text
+cargo test --offline --locked            # 全绿
+cargo run -p dendro-tblgen -- --check    # up to date
+cargo run --bin regen-ops -- --check     # up to date
+cargo run --bin regen-caps -- --check    # up to date
+bash scripts/check-vendor.sh             # 7 path deps / 7 rows OK
+allium check spec/logical.allium         # findings []
+allium check spec/execution.allium       # findings []
+allium analyse spec/*.allium             # findings []
+```

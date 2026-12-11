@@ -1,10 +1,18 @@
 # DESIGN: H46–H51 下一轮硬化
 
-> 状态：2026-12-04 设计完成，H46–H51 均已实现参考切片。
-> 注：真实 TLS 握手与外部 `raft 0.7` crate 受当前离线依赖解析限制，分别以
-> `TlsPolicy` 与 `raft07::RawNode` 兼容子集落地，宿主可直接替换为真实实现。
+> 状态：2026-12-11 复核。H46–H51 按“生产切片 / 部分 / 参考实现 / 非目标”标注；
+> 机器可读清单见 `tests/h46_h51_status.rs`，改动状态必须同步两处。
 > 范围：驱动兼容、认证/TLS、多节点故障注入、对象存储、列式 segment、SLO 固化。
 > 生态连接器（H52）本轮不展开，保留为后续候选。
+
+| 阶段 | 状态 | 生产切片 | 明确边界 |
+|---|---|---|---|
+| H46 | 部分 | text 协议、错误码、Describe/Close/Flush、gateway | binary 绑定参数仍按文本解码（TODO T1）；COPY/逻辑复制非目标 |
+| H47 | 生产切片 | `rustls` TLS 握手、SCRAM-SHA-256、审计 sink | OAuth/OIDC、证书轮换、KMS 非目标；OIDC 仅有静态校验器测试夹具 |
+| H48 | 参考 | 真实 `raft 0.7` 单节点 + 确定性网络故障注入 | 动态成员/joint consensus、跨机房网络非目标 |
+| H49 | 参考 | `ObjectClient`/`ObjectDisk`、本地/内存 client、恢复测试 | 云厂商 SDK、跨区域复制非目标 |
+| H50 | 参考 | 列式 segment 参考实现与回退读取 | 格式未冻结；压缩/SIMD 非目标 |
+| H51 | 机制 | SLO 配置/报告/趋势判定 | 具体数值与固定 runner 基线 defer |
 
 ## 0. 选择依据与假设
 
@@ -39,10 +47,10 @@ base+delta 索引和 SLO 判定。下一轮优先补“能被真实客户端连�
 
 ### 测试
 
-- `tests/pg_types.rs`：每种 OID 的 RowDescription 与文本编码；
-- `tests/pg_extended.rs`：Describe/Close/portal 挂起、参数绑定、错误后 Sync 恢复；
-- `tests/pg_jdbc_script.rs`：模拟 JDBC 常用消息序列；
-- 手工/夜间：真实 psql 与 JDBC 驱动连接 `pg_gateway`，执行 CRUD/事务/取消。
+- `tests/pg_extended.rs`：OID/RowDescription、Describe/Close/portal 挂起、参数绑定；
+- `tests/pg_gateway.rs`：TCP 网关上的 psql 风格客户端读写；
+- `tests/pg_frames.rs`：协议帧/扩展消息形状；
+- 手工/夜间：真实 psql 与 JDBC 驱动连接 `pg_gateway`，执行 CRUD/事务/取消（未纳入 CI）。
 
 ### 非目标
 
@@ -75,9 +83,10 @@ pub trait AuditSink { fn record(&mut self, event: &AuditEvent) -> Result<(), Str
 
 ### 测试
 
-- `tests/auth_scram.rs`：RFC 向量、错误密码、未知用户；
-- `tests/tls_gateway.rs`：自签证书握手 + 查询（feature 开启时）；
-- `tests/audit_sink.rs`：允许/拒绝事件落盘、sink 失败计数；
+- `tests/scram.rs`：RFC 向量、错误密码、未知用户；
+- `tests/pg_scram_gateway.rs`：SCRAM 在 TCP 网关上完成认证；
+- `tests/tls_handshake.rs`：rustls 自签证书握手并传输数据；
+- `tests/auth_audit.rs`：允许/拒绝事件落盘、sink 失败计数；
 - RBAC 角色从认证上下文注入后，拒绝路径返回 42501。
 
 ### 非目标
@@ -103,10 +112,10 @@ pub trait AuditSink { fn record(&mut self, event: &AuditEvent) -> Result<(), Str
 
 ### 测试
 
+- `tests/raft07.rs`：真实 `raft 0.7` 单节点 campaign/propose/apply；
 - `tests/raft_network.rs`：分区后不双 leader、恢复后追赶；
-- `tests/raft_snapshot_install.rs`：落后 follower 通过快照追上；
-- `tests/raft_soak.rs`：固定种子 1000 轮随机故障，状态机安全不变量；
-- `tests/two_phase_recovery.rs`：决议提交后协调者崩溃，重启恢复。
+- `tests/raft_state.rs` / `tests/raft_persistence.rs`：状态机与重启恢复；
+- `tests/cluster.rs`：确定性网络下的集群行为。
 
 ### 非目标
 
@@ -146,7 +155,7 @@ pub trait ObjectClient {
 - `ObjectDisk` 实现 `Disk`：FileId → `prefix/<kind>-<id>`，整对象读写、删除；
 - 写入返回 ETag，读取校验 ETag/checksum，不匹配返回 `CorruptObject`。
 
-验收：`tests/object_disk.rs`（put/get/delete/list、缺失 key、校验失败、FileId 映射）。
+验收：`tests/object_store.rs`（put/get/delete/list、缺失 key、校验失败、FileId 映射）。
 
 #### H49.2 Multipart 与大对象
 
@@ -207,10 +216,9 @@ block footer:   column offsets | row group index | block checksum
 
 ### 测试
 
-- `tests/columnar_format.rs`：三种编码往返、null bitmap、zone map；
-- `tests/columnar_scan.rs`：filter 跳过 block、结果与行式扫描一致；
-- `tests/columnar_backcompat.rs`：v1 行式 segment 仍可读；
-- 1e8 行构建内存/耗时纳入 H51 基准。
+- `tests/columnar.rs`：编码往返、null bitmap、zone map 与扫描回退；
+- `tests/arrow_chunk.rs`：列式 chunk 投影/过滤；
+- 1e8 行构建内存/耗时纳入 H51 基准（未固定数值）。
 
 ### 非目标
 
@@ -233,8 +241,10 @@ block footer:   column offsets | row group index | block checksum
 ### 测试
 
 - `tests/slo_config.rs`：配置解析、缺失基线、阈值判定；
-- `tests/bench_trend.rs`：回归/改善/持平分类；
-- CI 脚本干跑（`--dry-run`）验证退出码。
+- `tests/bench_report.rs`：报告生成与回归/改善/持平分类；
+- `tests/ops_slo.rs`：SLO 指标与观测钩子；
+- CI 已接入 `.github/workflows/ci.yml`（测试 + 生成物校验 + 离线作业）；
+  具体 SLO 数值与固定 runner 基线仍 defer。
 
 ### 非目标
 

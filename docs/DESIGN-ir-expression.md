@@ -245,12 +245,12 @@ dendro-tblgen/                 # build-time only; no runtime deps
 
 > **实施状态（2026-12-02，最小闭环）**：`tools/tblgen` 已是可运行的
 > `dendro-tblgen` crate：`ops.example.td` → `llvm-tblgen --dump-json` →
-> `out/ops.example.gen.rs`（standalone）或 `src/schema_gen.rs`（dendro-ir）；
+> `out/ops.example.gen.rs`（standalone）或 `src/schema_std_gen.rs`（dendro-ir）；
 > `--check` 做字节比较；`fixtures/ops.example.json` 让纯 Rust 测试不依赖 LLVM。
-> `--target dendro-ir` 生成的文件已在 `dendro-ir` 中作为 `schema_gen` 模块编译，
+> `--target dendro-ir` 生成的文件作为唯一 runtime registry 编译，
 > `OpInfo` 已扩展 `attrs/regions/successors`，`Constraint` 已加 `Scalar`；
-> `tests/schema_gen.rs` 验证 variadic/list attr/region/trait。下一步是把
-> `ops/std.td` 迁到这套 schema，并让 runtime registry 从 `schema_gen` 读取。
+> `tests/std_schema.rs` 验证 variadic/list attr/region/trait。旧 `dendro.*`
+> 双轨 schema 已移除，runtime registry 只读 `schema_std_gen`。
 
 ### 4.3 为什么不让 `tblgen` 进 runtime
 
