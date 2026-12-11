@@ -17,6 +17,7 @@ entity Startup {
 
 entity SslRequest {
     dialect: WireDialect
+    accepted: Boolean
 }
 
 entity CancelRequest {
@@ -68,6 +69,11 @@ rule PortalCursorStaysInRange {
     ensures: portal.next_row >= 0 and portal.next_row <= portal.total_rows
 }
 
+rule SslRequestIsExplicit {
+    when: request: SslRequest.created
+    ensures: request.accepted = true or request.accepted = false
+}
+
 rule ParseFailureCarriesASqlState {
     when: error: WireError.created
     ensures: error.code != ""
@@ -78,7 +84,10 @@ rule ReadyForQueryReflectsTransactionState {
     ensures: ready.status = idle or ready.status = in_transaction or ready.status = failed
 }
 
-open question "Is TLS terminated by dendro-gate, the caller, or both, and how is SSLRequest answered?"
+-- TLS (2026-12-12): when the gateway has a rustls ServerConfig it answers
+-- SSLRequest with 'S' and upgrades in-place; otherwise it answers 'N' and
+-- continues in plaintext. GSSENCRequest stays 'N'.
+open question "Are mTLS client certificates, SNI/multi-cert selection and hot certificate rotation in scope for v1?"
 
 -- PortalSuspended (2026-12-12): Execute(max_rows>0) streams at most max_rows
 -- DataRows, emits PortalSuspended ('s') when rows remain, and resumes from the
