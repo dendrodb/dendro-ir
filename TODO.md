@@ -126,7 +126,9 @@
   - TLS 已收口（2026-12-12）：PG 配置 rustls 时 SSLRequest→'S' 原地升级；
     MySQL 配置 TLS 时宣告 CLIENT_SSL，SSLRequest 后立即原地升级。未配置时
     分别保持 'N'/ERR 1043。GSSENC 仍 'N'。
-  - 剩余 open questions：SQLSTATE/diagnostic 字段、Cancel 的打断层级。
+  - Cancel 已收口（2026-12-12）：pid+secret 校验、仅 in-flight 生效、token 按语句消费、
+    57014 映射；statement_timeout/跨节点路由仍开放。
+  - 剩余 open questions：SQLSTATE/diagnostic 字段、statement_timeout/跨节点取消。
   - 验收：剩余每条 open question 落成 ADR + 明确规则，并删除 open question。
 
 - [ ] **S5 执行/引擎 host 契约**

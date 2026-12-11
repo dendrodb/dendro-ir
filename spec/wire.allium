@@ -23,6 +23,7 @@ entity SslRequest {
 entity CancelRequest {
     pid: Integer
     secret: Integer
+    accepted: Boolean
 }
 
 entity BindRequest {
@@ -69,6 +70,11 @@ rule PortalCursorStaysInRange {
     ensures: portal.next_row >= 0 and portal.next_row <= portal.total_rows
 }
 
+rule CancelOutcomeIsExplicit {
+    when: request: CancelRequest.created
+    ensures: request.accepted = true or request.accepted = false
+}
+
 rule SslRequestIsExplicit {
     when: request: SslRequest.created
     ensures: request.accepted = true or request.accepted = false
@@ -95,7 +101,12 @@ open question "Are mTLS client certificates, SNI/multi-cert selection and hot ce
 
 open question "Which SQLSTATEs and diagnostic fields (detail/hint/position) are part of the wire contract?"
 
-open question "Does CancelRequest interrupt the engine, the wire writer, or both?"
+-- Cancel (2026-12-12): CancelRequest validates pid+secret and is accepted only
+-- while the target session has a statement in flight; the session polls its
+-- cancel token and the wire layer maps the outcome to 57014. Late/idle/wrong
+-- secret cancels are silently ignored. Statement timeouts and cross-node pid
+-- routing are still open.
+open question "Should statement_timeout and multi-instance pid routing be part of the v1 cancel contract?"
 
 entity WireContract {
     startups: List<Startup>
