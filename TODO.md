@@ -63,32 +63,37 @@
 
 ## 再 review 新增（2026-12-11）
 
-- [ ] **T11 Bind 参数尚未注入执行，Parse 丢弃参数 OID**
-  - 证据：`src/pg.rs` 的 `PgSession::handle` 仍用 `vec![Value::Null; params.len()]`；
-    `decode_frontend` 的 `'P'` 分支用 `take(count * 4)` 丢弃参数 OID。
-  - 影响：即使解码器保留了 binary 参数，执行层也无法按类型绑定值。
-  - 验收：Parse 保存 param OIDs；Bind 用 OID + `PgParam` 生成 `Value` 并传入
-    `protocol.execute`；新增参数化查询往返测试。
+- [x] **T11 Bind 参数未注入执行，Parse 丢弃参数 OID**
+  - 完成（2026-12-11）：`PgMessage::Parse` 保留 `param_oids`；`PreparedStatement` 存储 OID；
+    `bind_value` 按 OID 把 `PgParam` 转成 `Value` 并传入 `protocol.execute`。
+  - 证据：`src/pg.rs`、`src/protocol.rs`、`tests/pg_extended.rs`、`tests/pg_frames.rs`。
 
-- [ ] **T12 binary 参数类型覆盖不完整**
-  - 证据：`decode_binary_param` 对 numeric/uuid 返回 unsupported；timestamp 仅输出
-    epoch micros 字符串，未格式化为 ISO 时间。
-  - 验收：numeric/uuid/timestamp ISO 输出；错误保持 `08P01`。
+- [x] **T12 binary 参数类型覆盖不完整**
+  - 完成（2026-12-11）：numeric/uuid 已实现；timestamp/timestamptz 输出 ISO-8601。
+  - 证据：`src/pg.rs::decode_numeric/format_timestamp`、`tests/pg_extended.rs`。
 
-- [ ] **T13 `std.returning` 只覆盖 relation 形态**
-  - 证据：lowering 对 `std.returning` 走 Project；DML token 形态未接入
-    `SinkKind::Returning` / `DmlKind::Returning`。
-  - 验收：DML + RETURNING 的 lowering 与 VM/host 测试。
+- [x] **T13 `std.returning` 只覆盖 relation 形态**
+  - 完成（2026-12-11）：DML token 可经 `std.returning` 投影；新增 lowering + VM 测试。
+  - 证据：`tests/a4_std_surface.rs::returning_projects_a_dml_token`。
 
-- [ ] **T14 grouping sets 仅 rollup 有测试**
-  - 证据：`tests/a4_std_surface.rs` 只覆盖 rollup；cube/显式 `0;` 仅实现未测。
-  - 验收：cube（2 key → 4 组）与显式集合、非法 key 越界的测试。
+- [x] **T14 grouping sets 仅 rollup 有测试**
+  - 完成（2026-12-11）：cube、显式集合、越界 key 均有测试。
+  - 证据：`tests/a4_std_surface.rs::grouping_sets_cube_and_explicit_sets`。
 
-- [ ] **T15 JSON/Array 表达力边界**
-  - 证据：JSON path 仅点分键；Array 在 Arrow 列式路径显式不支持；无 JSON 数组下标。
-  - 验收：按需扩展 JSON path 语法与 Arrow Array 编码，或在文档中冻结为边界。
+- [x] **T15 JSON/Array 表达力边界**
+  - JSON path 已支持数组下标（`a.1`）；Array 在 Arrow 列式路径仍显式报
+    “array values are not columnar yet”，作为明确边界保留。
+  - 证据：`src/scalar.rs::json_get`、`tests/a4_std_surface.rs::json_get_indexes_arrays`。
 
-- [ ] **T16 merge/nested-loop 外连接依赖 host runtime**
-  - 证据：builtin 外连接只在 `JoinKind::Hash` 路径实现；Merge/NestedLoop 走
-    `runtime.join`，语义由宿主负责。
-  - 验收：内置 reference runtime 的 merge/nested-loop 外连接，或显式错误 + 文档。
+- [x] **T16 merge/nested-loop 外连接依赖 host runtime**
+  - 完成（2026-12-11）：reference VM 对 non-hash 外连接显式报错，要求 host runtime
+    实现；不再静默走不保证语义的路径。
+  - 证据：`src/vm.rs`、`tests/vm_outer_join.rs::non_hash_outer_join_is_an_explicit_boundary`。
+
+- [x] **T17 参数化查询仍未参与行计算**
+  - 证据：`protocol.execute` 只校验参数数量，返回调用方提供的 rows；网关 host 仍负责
+    实际求值。`PgParam -> Value` 已打通，但 IR 参数槽（`ScalarStep::Param`）尚未接入。
+  - 影响：参数化 SELECT/DML 的端到端语义由 host 决定，网关内无执行器闭环。
+  - 完成（2026-12-11）：网关新增 `PgHandler::execute_params`，Bind 成功后把
+    SQL + `Value` 参数交给 host；参数化 SELECT 端到端测试覆盖 binary int4/timestamptz。
+  - 关联：ARCH-TODO A11。

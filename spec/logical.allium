@@ -160,6 +160,13 @@ invariant DistinctOnHasKeys {
         op.operands.count >= 2
 }
 
+-- A12: RETURNING accepts a DML effect token or a relation as operand 0 and
+-- always yields a relation.  The token itself is opaque outside the DML host.
+invariant ReturningHasAnInput {
+    for op in Contract.operations where op.name = "std.returning":
+        op.operands.count >= 1
+}
+
 invariant JsonGetTakesDocumentAndPath {
     for op in Contract.operations where op.name = "std.json_get":
         op.operands.count = 2

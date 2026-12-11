@@ -97,27 +97,37 @@
 
 ## 再 review 新增（2026-12-11，TODO 收口后）
 
-- [ ] **A10 — Arrow 执行器与标量 VM 的语义不对齐**
+- [x] **A10 — Arrow 执行器与标量 VM 的语义不对齐**
   - 现状：Arrow 路径对 outer join 仍委托 host runtime；`RecursiveCte`、`DistinctOn`
     返回显式 “not implemented”；JSON/Array 列式不支持。
   - 影响：同一 `ExecutionPlan` 在两个执行器下能力不一致，host 很容易误以为已支持。
   - 方向：定义 Arrow 执行器的最小语义清单（或统一为 host-only 路径），对缺口显式报错
     并纳入 capability/文档；新增双执行器 parity 测试。
+  - 完成（2026-12-11）：Arrow 对 RecursiveCte/DistinctOn/RecursiveInput、全部 non-inner join
+    与 Array 值显式报错；新增 `tests/arrow_parity.rs`。语义一致仍留给 host runtime 路径。
   - 验收：每个新增 ExecOp 在两个执行器上要么语义一致，要么有显式 unsupported 测试。
 
-- [ ] **A11 — wire ↔ plan 的参数元数据边界缺失**
+- [x] **A11 — wire ↔ plan 的参数元数据边界缺失**
   - 现状：PG `Parse` 丢弃参数 OID，`Bind` 参数未注入 `protocol.execute`（仍用 NULL）；
     `PgParam` 已保留 binary 原始字节但没有类型驱动的解码链路。
   - 影响：参数化查询在网关上不可执行，binary 参数能力停留在解码层。
   - 方向：把 statement 参数 OID 纳入会话状态，定义 `PgParam + OID -> Value` 的桥，
     与 IR 的参数槽（`ScalarStep::Param`）对齐。
+  - 进展（2026-12-11）：已保留 Parse OID、`bind_value` 生成 `Value`；仍未接入 IR 参数槽。
+  - 完成（2026-12-11）：Parse OID + bind_value 已打通；网关通过
+    `PgHandler::execute_params(sql, &[Value])` 执行参数化查询，binary int4/timestamptz
+    参数端到端测试通过。IR 参数槽仍由 host 提供。
   - 验收：参数化 SELECT/DML 的端到端测试；binary int/timestamp 参数实际参与执行。
 
-- [ ] **A12 — DML RETURNING 的 token/relation 双形态未统一**
+- [x] **A12 — DML RETURNING 的 token/relation 双形态未统一**
   - 现状：`std.returning` 只按 relation 投影；DML token 走 `SinkKind::Returning`/
     `DmlKind::Returning`，两条路径没有统一契约。
   - 影响：RETURNING 的 lowering、执行与 spec 容易分叉。
   - 方向：明确 token 是 relation 的子类型还是独立值，并在 execution spec 固化。
+  - 进展（2026-12-11）：DML token 经 `std.returning` 投影的 lowering/VM 测试已补；
+    统一契约与 spec 条目仍未定。
+  - 完成（2026-12-11）：ADR-002 定义 token/relation 均按行来源投影；新增
+    `ReturningHasAnInput` 不变量与 DML token 投影测试。
   - 验收：DML+RETURNING 的 lowering/VM/host 测试与 spec 条目。
 
 ## 本轮验证记录（2026-12-11）
