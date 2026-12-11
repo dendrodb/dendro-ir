@@ -97,3 +97,38 @@ fn scram_auth_completes_over_tcp() {
         .expect("terminate");
     server.join().expect("server");
 }
+
+#[test]
+fn unsupported_sasl_mechanism_returns_28000() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = std::thread::spawn(move || {
+        let mut store = AuthStore::new();
+        store.add_scram_user("alice", "pencil", b"salt".to_vec(), 4096, ["analyst"]);
+        let (mut stream, _) = listener.accept().expect("accept");
+        serve_connection_auth(&mut stream, &mut Echo, Some(&store)).expect("serve");
+    });
+
+    let mut client = TcpStream::connect(addr).expect("connect");
+    client
+        .write_all(&encode_frontend(&PgMessage::Startup {
+            user: "alice".into(),
+            database: "app".into(),
+        }))
+        .expect("startup");
+    assert!(matches!(read_backend(&mut client), PgBackend::AuthenticationSasl(_)));
+    client
+        .write_all(&encode_frontend(&PgMessage::SaslInitial {
+            mechanism: "SCRAM-SHA-256-PLUS".into(),
+            data: b"n,,n=alice,r=nonce".to_vec(),
+        }))
+        .expect("sasl initial");
+    match read_backend(&mut client) {
+        PgBackend::Error { code, message } => {
+            assert_eq!(code, "28000");
+            assert!(message.contains("SCRAM-SHA-256-PLUS"), "{message}");
+        }
+        other => panic!("expected Error, got {other:?}"),
+    }
+    server.join().expect("server");
+}

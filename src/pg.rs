@@ -17,7 +17,10 @@ pub const OID_BOOL: u32 = 16;
 pub const OID_INT8: u32 = 20;
 pub const OID_INT2: u32 = 21;
 pub const OID_INT4: u32 = 23;
+pub const OID_BYTEA: u32 = 17;
 pub const OID_TEXT: u32 = 25;
+pub const OID_FLOAT4: u32 = 700;
+pub const OID_FLOAT8: u32 = 701;
 pub const OID_TIMESTAMP: u32 = 1114;
 pub const OID_TIMESTAMPTZ: u32 = 1184;
 pub const OID_NUMERIC: u32 = 1700;
@@ -53,6 +56,44 @@ pub fn encode_binary(oid: u32, text: &str) -> Option<Vec<u8>> {
     }
 }
 
+/// Decode one binary-format Bind parameter into its text representation.
+/// `08P01` callers map any `Err` to protocol violation.
+pub fn decode_binary_param(oid: u32, bytes: &[u8]) -> Result<String, String> {
+    fn fixed<const N: usize>(bytes: &[u8], name: &str) -> Result<[u8; N], String> {
+        bytes
+            .try_into()
+            .map_err(|_| format!("pg: binary {name} must be {N} bytes, got {}", bytes.len()))
+    }
+    match oid {
+        OID_BOOL => match bytes {
+            [0] => Ok("f".to_string()),
+            [1] => Ok("t".to_string()),
+            _ => Err(format!("pg: binary bool must be 1 byte 0/1, got {bytes:?}")),
+        },
+        OID_INT2 => Ok(i16::from_be_bytes(fixed::<2>(bytes, "int2")?).to_string()),
+        OID_INT4 => Ok(i32::from_be_bytes(fixed::<4>(bytes, "int4")?).to_string()),
+        OID_INT8 => Ok(i64::from_be_bytes(fixed::<8>(bytes, "int8")?).to_string()),
+        OID_FLOAT4 => Ok(f32::from_bits(u32::from_be_bytes(fixed::<4>(bytes, "float4")?))
+            .to_string()),
+        OID_FLOAT8 => Ok(f64::from_bits(u64::from_be_bytes(fixed::<8>(bytes, "float8")?))
+            .to_string()),
+        OID_TEXT => String::from_utf8(bytes.to_vec())
+            .map_err(|error| format!("pg: binary text is not UTF-8: {error}")),
+        OID_BYTEA => {
+            let mut out = String::from("\\x");
+            for byte in bytes {
+                out.push_str(&format!("{byte:02x}"));
+            }
+            Ok(out)
+        }
+        OID_TIMESTAMP | OID_TIMESTAMPTZ => {
+            let micros = i64::from_be_bytes(fixed::<8>(bytes, "timestamp")?);
+            Ok(micros.to_string())
+        }
+        other => Err(format!("pg: binary parameter type {other} is not supported")),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PgField {
     pub name: String,
@@ -79,6 +120,22 @@ impl PgField {
     }
 }
 
+/// One Bind parameter: text format keeps the wire string, binary format keeps
+/// the raw bytes.  Typed decoding happens through [`decode_binary_param`] once
+/// the statement's parameter OIDs are known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PgParam {
+    Null,
+    Text(String),
+    Binary(Vec<u8>),
+}
+
+impl PgParam {
+    pub fn is_binary(&self) -> bool {
+        matches!(self, Self::Binary(_))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PgMessage {
     Startup {
@@ -93,7 +150,7 @@ pub enum PgMessage {
     Bind {
         portal: String,
         statement: String,
-        params: Vec<Option<String>>,
+        params: Vec<PgParam>,
         result_format: i16,
     },
     Password(String),
@@ -152,6 +209,7 @@ pub enum SqlState {
     Syntax,
     UndefinedObject,
     InvalidPassword,
+    InvalidAuthorization,
     ProtocolViolation,
     UniqueViolation,
     SerializationFailure,
@@ -165,6 +223,7 @@ impl SqlState {
             SqlState::Syntax => "42601",
             SqlState::UndefinedObject => "42704",
             SqlState::InvalidPassword => "28P01",
+            SqlState::InvalidAuthorization => "28000",
             SqlState::ProtocolViolation => "08P01",
             SqlState::UniqueViolation => "23505",
             SqlState::SerializationFailure => "40001",
@@ -271,20 +330,36 @@ pub fn decode_frontend(bytes: &[u8]) -> Result<(PgMessage, usize), String> {
             let portal = read_cstr(payload, &mut cursor)?;
             let statement = read_cstr(payload, &mut cursor)?;
             let formats = read_i16(payload, &mut cursor)?.max(0) as usize;
-            let mut binary_params = Vec::with_capacity(formats);
+            let mut format_codes = Vec::with_capacity(formats);
             for _ in 0..formats {
-                binary_params.push(read_i16(payload, &mut cursor)? == 1);
+                let code = read_i16(payload, &mut cursor)?;
+                if code != 0 && code != 1 {
+                    return Err(format!("pg: invalid parameter format {code}"));
+                }
+                format_codes.push(code);
             }
-            let _ = binary_params;
             let count = read_i16(payload, &mut cursor)?.max(0) as usize;
             let mut params = Vec::with_capacity(count);
-            for _ in 0..count {
+            for index in 0..count {
+                // 0 formats = all text, 1 format = applies to every parameter,
+                // otherwise one format per parameter (PostgreSQL Bind rules).
+                let format = match format_codes.len() {
+                    0 => 0,
+                    1 => format_codes[0],
+                    _ => *format_codes.get(index).ok_or_else(|| {
+                        format!("pg: parameter format count {} < {count}", format_codes.len())
+                    })?,
+                };
                 let len = read_i32(payload, &mut cursor)?;
                 if len < 0 {
-                    params.push(None);
+                    params.push(PgParam::Null);
                 } else {
-                    let text = take(payload, &mut cursor, len as usize)?;
-                    params.push(Some(String::from_utf8_lossy(text).into_owned()));
+                    let bytes = take(payload, &mut cursor, len as usize)?;
+                    params.push(if format == 1 {
+                        PgParam::Binary(bytes.to_vec())
+                    } else {
+                        PgParam::Text(String::from_utf8_lossy(bytes).into_owned())
+                    });
                 }
             }
             let result_formats = read_i16(payload, &mut cursor)?.max(0) as usize;
@@ -400,15 +475,27 @@ pub fn encode_frontend(message: &PgMessage) -> Vec<u8> {
             let mut payload = Vec::new();
             push_cstr(&mut payload, portal);
             push_cstr(&mut payload, statement);
-            push_i16(&mut payload, 0);
+            let per_param = params.iter().any(PgParam::is_binary);
+            if per_param {
+                push_i16(&mut payload, params.len() as i16);
+                for param in params {
+                    push_i16(&mut payload, i16::from(param.is_binary()));
+                }
+            } else {
+                push_i16(&mut payload, 0);
+            }
             push_i16(&mut payload, params.len() as i16);
             for param in params {
                 match param {
-                    Some(value) => {
+                    PgParam::Text(value) => {
                         push_i32(&mut payload, value.len() as i32);
                         payload.extend(value.as_bytes());
                     }
-                    None => push_i32(&mut payload, -1),
+                    PgParam::Binary(value) => {
+                        push_i32(&mut payload, value.len() as i32);
+                        payload.extend(value);
+                    }
+                    PgParam::Null => push_i32(&mut payload, -1),
                 }
             }
             if *result_format == 0 {
@@ -583,7 +670,17 @@ pub fn decode_backend(bytes: &[u8]) -> Result<(PgBackend, usize), String> {
             let code = read_i32(payload, &mut cursor).unwrap_or(0);
             match code {
                 3 => PgBackend::AuthenticationCleartextPassword,
-                10 => PgBackend::AuthenticationSasl(vec!["SCRAM-SHA-256".into()]),
+                10 => {
+                    let mut mechanisms = Vec::new();
+                    loop {
+                        let mechanism = read_cstr_payload(payload, &mut cursor)?;
+                        if mechanism.is_empty() {
+                            break;
+                        }
+                        mechanisms.push(mechanism);
+                    }
+                    PgBackend::AuthenticationSasl(mechanisms)
+                }
                 11 => PgBackend::AuthenticationSaslContinue(payload[cursor..].to_vec()),
                 12 => PgBackend::AuthenticationSaslFinal(payload[cursor..].to_vec()),
                 _ => PgBackend::AuthenticationOk,
@@ -693,6 +790,26 @@ fn read_frame<S: std::io::Read>(stream: &mut S) -> Result<Option<Vec<u8>>, Strin
     Ok(Some(frame))
 }
 
+/// Decode a frontend frame; on a protocol error send `08P01` and signal close.
+fn decode_or_protocol<S: std::io::Write>(
+    stream: &mut S,
+    frame: &[u8],
+) -> Result<Option<PgMessage>, String> {
+    match decode_frontend(frame) {
+        Ok((message, _)) => Ok(Some(message)),
+        Err(error) => {
+            let backend = PgBackend::Error {
+                code: SqlState::ProtocolViolation.code().into(),
+                message: error,
+            };
+            stream
+                .write_all(&encode_backend(&backend))
+                .map_err(|write| write.to_string())?;
+            Ok(None)
+        }
+    }
+}
+
 pub fn serve_connection<S: std::io::Read + std::io::Write, H: PgHandler>(
     stream: &mut S,
     handler: &mut H,
@@ -710,7 +827,9 @@ pub fn serve_connection_auth<S: std::io::Read + std::io::Write, H: PgHandler>(
         let Some(frame) = read_frame(stream)? else {
             return Ok(());
         };
-        let (message, _) = decode_frontend(&frame)?;
+        let Some(message) = decode_or_protocol(stream, &frame)? else {
+            return Ok(());
+        };
         if let PgMessage::Startup { user, .. } = &message {
             if let Some(auth) = auth {
                 match auth.method(user) {
@@ -727,7 +846,9 @@ pub fn serve_connection_auth<S: std::io::Read + std::io::Write, H: PgHandler>(
                             .write_all(&encode_backend(&PgBackend::AuthenticationCleartextPassword))
                             .map_err(|e| e.to_string())?;
                         let Some(frame) = read_frame(stream)? else { return Ok(()) };
-                        let (message, _) = decode_frontend(&frame)?;
+                        let Some(message) = decode_or_protocol(stream, &frame)? else {
+            return Ok(());
+        };
                         let ok = matches!(message, PgMessage::Password(password) if auth.verify(user, &password).is_some());
                         if !ok {
                             let backend = PgBackend::Error {
@@ -754,10 +875,22 @@ pub fn serve_connection_auth<S: std::io::Read + std::io::Write, H: PgHandler>(
                             ])))
                             .map_err(|e| e.to_string())?;
                         let Some(frame) = read_frame(stream)? else { return Ok(()) };
-                        let (message, _) = decode_frontend(&frame)?;
-                        let PgMessage::SaslInitial { data, .. } = message else {
+                        let Some(message) = decode_or_protocol(stream, &frame)? else {
+            return Ok(());
+        };
+                        let PgMessage::SaslInitial { mechanism, data } = message else {
                             return Ok(());
                         };
+                        if mechanism != "SCRAM-SHA-256" {
+                            let backend = PgBackend::Error {
+                                code: SqlState::InvalidAuthorization.code().into(),
+                                message: format!("unsupported SASL mechanism {mechanism}"),
+                            };
+                            stream
+                                .write_all(&encode_backend(&backend))
+                                .map_err(|e| e.to_string())?;
+                            return Ok(());
+                        }
                         let server_first = scram
                             .client_first(&String::from_utf8_lossy(&data))
                             .map_err(|e| e.to_string())?;
@@ -767,7 +900,9 @@ pub fn serve_connection_auth<S: std::io::Read + std::io::Write, H: PgHandler>(
                             )))
                             .map_err(|e| e.to_string())?;
                         let Some(frame) = read_frame(stream)? else { return Ok(()) };
-                        let (message, _) = decode_frontend(&frame)?;
+                        let Some(message) = decode_or_protocol(stream, &frame)? else {
+            return Ok(());
+        };
                         let PgMessage::SaslResponse(data) = message else {
                             return Ok(());
                         };

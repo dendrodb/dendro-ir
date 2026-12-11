@@ -108,3 +108,43 @@ fn cleartext_auth_accepts_valid_credentials() {
         .expect("terminate");
     server.join().expect("server");
 }
+
+#[test]
+fn invalid_parameter_format_returns_08p01() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        serve_connection(&mut stream, &mut Echo).expect("serve");
+    });
+
+    let mut client = TcpStream::connect(addr).expect("connect");
+    client
+        .write_all(&encode_frontend(&PgMessage::Startup {
+            user: "alice".into(),
+            database: "app".into(),
+        }))
+        .expect("startup");
+    assert_eq!(read_backend(&mut client), PgBackend::AuthenticationOk);
+    assert!(matches!(read_backend(&mut client), PgBackend::ParameterStatus { .. }));
+    assert_eq!(read_backend(&mut client), PgBackend::ReadyForQuery(b'I'));
+
+    let mut payload = Vec::new();
+    payload.extend(b"p\0");
+    payload.extend(b"s\0");
+    payload.extend(1i16.to_be_bytes());
+    payload.extend(2i16.to_be_bytes());
+    payload.extend(0i16.to_be_bytes());
+    let mut frame = vec![b'B'];
+    frame.extend(((payload.len() + 4) as i32).to_be_bytes());
+    frame.extend(payload);
+    client.write_all(&frame).expect("bind");
+    match read_backend(&mut client) {
+        PgBackend::Error { code, message } => {
+            assert_eq!(code, "08P01");
+            assert!(message.contains("invalid parameter format"), "{message}");
+        }
+        other => panic!("expected Error, got {other:?}"),
+    }
+    server.join().expect("server");
+}

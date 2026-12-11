@@ -1,8 +1,8 @@
 //! H36: frontend codec roundtrip and extended-protocol session flow.
 
 use dendro_ir::pg::{
-    decode_frontend, encode_backend, encode_frontend, PgBackend, PgField, PgMessage, PgSession,
-    SqlState,
+    decode_backend, decode_frontend, encode_backend, encode_frontend, PgBackend, PgField, PgMessage, PgParam,
+    PgSession, SqlState,
 };
 
 fn roundtrip(message: PgMessage) {
@@ -26,7 +26,7 @@ fn every_supported_frontend_message_roundtrips() {
     roundtrip(PgMessage::Bind {
         portal: "p1".into(),
         statement: "s1".into(),
-        params: vec![Some("x".into()), None],
+        params: vec![PgParam::Text("x".into()), PgParam::Null],
         result_format: 0,
     });
     roundtrip(PgMessage::Execute {
@@ -63,7 +63,7 @@ fn startup_then_extended_query_reaches_command_complete() {
         session.handle(PgMessage::Bind {
             portal: "p1".into(),
             statement: "s1".into(),
-            params: vec![Some("x".into())],
+            params: vec![PgParam::Text("x".into())],
             result_format: 0,
         }),
         vec![PgBackend::BindComplete]
@@ -109,4 +109,13 @@ fn error_frames_carry_sqlstate_and_checksum_free_payload() {
     let text = String::from_utf8_lossy(&bytes);
     assert!(text.contains("23505"));
     assert!(text.contains("duplicate key"));
+}
+
+#[test]
+fn backend_sasl_mechanisms_are_parsed_from_the_wire() {
+    let mechanisms = vec!["SCRAM-SHA-256".to_string(), "SCRAM-SHA-256-PLUS".to_string()];
+    let bytes = encode_backend(&PgBackend::AuthenticationSasl(mechanisms.clone()));
+    let (decoded, consumed) = decode_backend(&bytes).expect("decode SASL");
+    assert_eq!(consumed, bytes.len());
+    assert_eq!(decoded, PgBackend::AuthenticationSasl(mechanisms));
 }

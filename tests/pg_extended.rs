@@ -1,7 +1,10 @@
 //! H46: type OIDs, Describe/Close/Flush and portal suspension.
 
 use dendro_ir::meta::SqlType;
-use dendro_ir::pg::{oid_for, PgBackend, PgField, PgMessage, PgSession, OID_BOOL, OID_INT8, OID_TEXT};
+use dendro_ir::pg::{
+    decode_binary_param, oid_for, PgBackend, PgField, PgMessage, PgParam, PgSession, OID_BOOL,
+    OID_BYTEA, OID_FLOAT4, OID_FLOAT8, OID_INT4, OID_INT8, OID_TEXT, OID_TIMESTAMP,
+};
 
 #[test]
 fn sql_types_map_to_postgres_oids() {
@@ -36,7 +39,7 @@ fn describe_close_and_flush_follow_the_extended_protocol() {
     session.handle(PgMessage::Bind {
         portal: "p1".into(),
         statement: "s1".into(),
-        params: vec![Some("x".into())],
+        params: vec![PgParam::Text("x".into())],
         result_format: 0,
     });
     assert!(session.handle(PgMessage::Flush).is_empty());
@@ -105,19 +108,82 @@ fn binary_result_format_returns_network_order_values() {
 }
 
 #[test]
-fn binary_parameter_formats_are_accepted() {
+fn binary_parameter_formats_are_preserved_as_bytes() {
     let mut payload = Vec::new();
     payload.extend(b"p1\0");
     payload.extend(b"s1\0");
     payload.extend(1i16.to_be_bytes());
     payload.extend(1i16.to_be_bytes());
-    payload.extend(0i16.to_be_bytes());
+    payload.extend(1i16.to_be_bytes());
+    payload.extend(4i32.to_be_bytes());
+    payload.extend(42i32.to_be_bytes());
     payload.extend(0i16.to_be_bytes());
     let mut frame = vec![b'B'];
     frame.extend(((payload.len() + 4) as i32).to_be_bytes());
     frame.extend(payload);
     let (message, _) = dendro_ir::pg::decode_frontend(&frame).expect("binary bind");
-    assert!(matches!(message, dendro_ir::pg::PgMessage::Bind { .. }));
+    match message {
+        PgMessage::Bind { params, .. } => {
+            assert_eq!(
+                params,
+                vec![PgParam::Binary(42i32.to_be_bytes().to_vec())]
+            );
+            assert_eq!(
+                decode_binary_param(OID_INT4, &42i32.to_be_bytes()).unwrap(),
+                "42"
+            );
+        }
+        other => panic!("expected Bind, got {other:?}"),
+    }
+}
+
+#[test]
+fn binary_parameter_decoding_covers_core_types() {
+    assert_eq!(
+        decode_binary_param(OID_INT8, &(-7i64).to_be_bytes()).unwrap(),
+        "-7"
+    );
+    assert_eq!(
+        decode_binary_param(OID_FLOAT4, &1.5f32.to_be_bytes()).unwrap(),
+        "1.5"
+    );
+    assert_eq!(
+        decode_binary_param(OID_FLOAT8, &2.25f64.to_be_bytes()).unwrap(),
+        "2.25"
+    );
+    assert_eq!(
+        decode_binary_param(OID_BOOL, &[1]).unwrap(),
+        "t"
+    );
+    assert_eq!(
+        decode_binary_param(OID_BYTEA, &[0x00, 0xff]).unwrap(),
+        "\\x00ff"
+    );
+    assert_eq!(
+        decode_binary_param(OID_TIMESTAMP, &1_700_000_000_000_000i64.to_be_bytes()).unwrap(),
+        "1700000000000000"
+    );
+    assert_eq!(
+        decode_binary_param(OID_TEXT, b"hello").unwrap(),
+        "hello"
+    );
+    assert!(decode_binary_param(OID_INT4, &[1, 2, 3]).is_err());
+    assert!(decode_binary_param(OID_BOOL, &[2]).is_err());
+}
+
+#[test]
+fn invalid_parameter_format_is_rejected() {
+    let mut payload = Vec::new();
+    payload.extend(b"p1\0");
+    payload.extend(b"s1\0");
+    payload.extend(1i16.to_be_bytes());
+    payload.extend(2i16.to_be_bytes());
+    payload.extend(0i16.to_be_bytes());
+    let mut frame = vec![b'B'];
+    frame.extend(((payload.len() + 4) as i32).to_be_bytes());
+    frame.extend(payload);
+    let error = dendro_ir::pg::decode_frontend(&frame).expect_err("format 2 is invalid");
+    assert!(error.contains("invalid parameter format"), "{error}");
 }
 
 #[test]
