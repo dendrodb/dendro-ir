@@ -17,6 +17,7 @@ pub mod caps;
 pub mod catalog_ir;
 pub mod cascades;
 pub mod cascades_rules;
+pub mod channel;
 pub mod cluster;
 pub mod compat;
 pub mod columnar;
@@ -89,6 +90,7 @@ pub mod window;
 pub mod workload;
 
 pub use caps::{lookup_target, LossKind, Support, TargetProfile};
+pub use channel::{channel_of_op, check_channel, Channel, Dialect};
 pub use compat::{compatible, Compatibility};
 pub use legalize::{
     legalize, legalize_apply, HintDisposition, HintFallback, LegalizeError, MigrationError,
