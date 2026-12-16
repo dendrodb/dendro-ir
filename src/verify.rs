@@ -646,6 +646,23 @@ fn check_schema(module: &Module, index: usize, op: &Operation) -> Result<(), Str
                 ));
             }
         }
+        "duckdb.option" => {
+            if let (Some(input), Some(output)) = (op.operands.first(), op.results.first()) {
+                let input_ty = module.value_type(*input);
+                let output_ty = module.value_type(*output);
+                if input_ty != output_ty {
+                    return fail(format!(
+                        "duckdb.option must preserve its input type, got {input_ty:?} -> {output_ty:?}"
+                    ));
+                }
+            }
+            if !matches!(op.attrs.get("kind"), Some(crate::model::Attr::Str(kind)) if !kind.is_empty()) {
+                return fail("duckdb.option needs a non-empty `kind` attribute".to_string());
+            }
+            if !matches!(op.attrs.get("value"), Some(crate::model::Attr::Str(_))) {
+                return fail("duckdb.option needs a `value` attribute".to_string());
+            }
+        }
         "duckdb.rule" => {
             if !matches!(op.attrs.get("rule"), Some(crate::model::Attr::Str(rule)) if !rule.is_empty()) {
                 return fail("duckdb.rule needs a non-empty `rule` attribute".to_string());

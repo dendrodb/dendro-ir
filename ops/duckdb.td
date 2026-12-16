@@ -87,9 +87,10 @@ def Duckdb_Star : Std_Op<"duckdb.star", [Pure]> {
 def Duckdb_Option : Std_Op<"duckdb.option", [Pure]> {
   // Dialect/arrangement option wrapper that preserves non-semantic syntax
   // choices in IR (e.g. from_first, group_by_all, order_by_all,
-  // limit_percent, fetch_first, offset_before_limit).
-  let arguments = (ins AnyOf<Plan, Rel>:$input, StrAttr:$kind, StrAttr:$value);
-  let results = (outs AnyOf<Plan, Rel>:$result);
+  // limit_percent, fetch_first, offset_before_limit).  Type-preserving
+  // wrapper (verifier checks input/result type equality).
+  let arguments = (ins Any:$input, StrAttr:$kind, StrAttr:$value);
+  let results = (outs Any:$result);
   let portability = "dialect:duckdb";
   let assemblyFormat = "$input attr-dict `:` type($result)";
 }

@@ -3,16 +3,16 @@
 // Source of truth: `crates/dendro-ir/ops/*.td`.  Regenerate after every
 // definition change; `regen-ops --check` (run by the test suite) fails on drift.
 //
-// source_hash: 0xba5599f7
+// source_hash: 0x4173e81c
 //   ops/constraints.td: 0x3b86662d
-//   ops/duckdb.td: 0x5aeb02b6
+//   ops/duckdb.td: 0xa57cd775
 //   ops/mysql.td: 0x305224b8
 //   ops/pg.td: 0x1366cf8d
 //   ops/sqlite.td: 0x7160c51d
 
 use crate::ops::{AttrInfo, AttrKind, Constraint, OpInfo, Port, Portability, Trait};
 
-pub const SOURCE_HASH: u32 = 0xba5599f7;
+pub const SOURCE_HASH: u32 = 0x4173e81c;
 
 // Layout is owned by the generator so `--check` can compare bytes exactly.
 #[rustfmt::skip]
@@ -83,10 +83,10 @@ pub static OPS: &[OpInfo] = &[
     OpInfo {
         name: "duckdb.option",
         operands: &[
-            Port { name: "input", constraint: Constraint::AnyOf(&[Constraint::Plan, Constraint::Rel]), variadic: false, optional: false },
+            Port { name: "input", constraint: Constraint::Any, variadic: false, optional: false },
         ],
         results: &[
-            Port { name: "result", constraint: Constraint::AnyOf(&[Constraint::Plan, Constraint::Rel]), variadic: false, optional: false },
+            Port { name: "result", constraint: Constraint::Any, variadic: false, optional: false },
         ],
         attrs: &[
             AttrInfo { name: "kind", kind: AttrKind::Atom("str") },
