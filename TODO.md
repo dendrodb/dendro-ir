@@ -142,6 +142,11 @@
     `TableDef.constraints`，但 lowering 验证失败——新 IR 已是关系算子模型，
     `std.column`/`std.binary`/`std.cte` 已删除。结论：rev 对齐须伴随
     AST→IR 关系算子映射与 lowering 迁移，不能只改 pin。
+  - 进展（2026-12-16）：`feat/ir-channels` 合并进 main（`0166601`）；
+    `dendro-parse` pin 升到 `0166601` 并完成 lowering 迁移
+    （`std.field`/`std.arith`/`std.compare`/`std.logic`/`std.not`/
+    `std.bool_literal`/region `std.cte`/`std.setop.kind` 等，95 目标
+    936 通过 / 0 失败）。剩余验收：AST/IR/wire 版本字段与三方 conformance 矩阵。
   - 验收：AST/IR/wire 版本字段 + 三方 rev 对齐 + conformance 矩阵 + lowering 迁移完成。
 
 - [ ] **S7 文档状态校准**
