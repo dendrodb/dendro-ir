@@ -465,6 +465,27 @@ fn check_typing(module: &Module, index: usize, op: &Operation) -> Result<(), Str
             }
             Ok(())
         }
+        "std.comment" => {
+            let input = op.operands.first().map(|value| module.value_type(*value));
+            let output = op.results.first().map(|value| module.value_type(*value));
+            if let (Some(input), Some(output)) = (input, output) {
+                if input != output {
+                    return fail(format!(
+                        "std.comment must preserve its input type, got {input:?} -> {output:?}"
+                    ));
+                }
+            }
+            if !matches!(op.attrs.get("kind"), Some(Attr::Str(kind)) if matches!(kind.as_str(), "line_dash" | "line_hash" | "block")) {
+                return fail("std.comment needs kind=line_dash|line_hash|block".to_string());
+            }
+            if !matches!(op.attrs.get("text"), Some(Attr::Str(_))) {
+                return fail("std.comment needs a text attribute".to_string());
+            }
+            if !matches!(op.attrs.get("placement"), Some(Attr::Str(placement)) if matches!(placement.as_str(), "before" | "after")) {
+                return fail("std.comment needs placement=before|after".to_string());
+            }
+            Ok(())
+        }
         "std.project" => {
             let Some(Type::Rel(rel)) = op.results.first().map(|value| module.value_type(*value)) else {
                 return Ok(());

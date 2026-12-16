@@ -35,6 +35,7 @@
 "std.array_index" = "native"
 "std.array_literal" = "native"
 "std.nested" = "native"
+"std.comment" = "native"
 
 # Representative dialect/portable ops.
 # DISTINCT ON: ROW_NUMBER() rewrite; ORDER BY prefix mismatches change results.

@@ -247,6 +247,23 @@ def Like : Std_Op<"like", [Pure]> {
 }
 
 // ---------------------------------------------------------------------------
+// Source trivia / annotations
+// ---------------------------------------------------------------------------
+
+def Comment : Std_Op<"comment", [Pure]> {
+  // Structured source trivia (SQL comments / hint comments) anchored to a
+  // value.  Type-preserving wrapper: `input` and `result` must have the same
+  // type (enforced by the verifier).
+  //   kind      = line_dash | line_hash | block
+  //   text      = original comment lexeme including delimiters
+  //   placement = before | after (relative to the rendered input)
+  let arguments = (ins Any:$input, StrAttr:$kind, StrAttr:$text,
+                    StrAttr:$placement);
+  let results = (outs Any:$result);
+  let assemblyFormat = "$input attr-dict `:` type($result)";
+}
+
+// ---------------------------------------------------------------------------
 // DML / terminators
 // ---------------------------------------------------------------------------
 

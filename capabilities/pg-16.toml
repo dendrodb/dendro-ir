@@ -42,6 +42,7 @@
 "std.array_index" = "native"
 "std.array_literal" = "native"
 "std.nested" = "native"
+"std.comment" = "native"
 
 # Representative dialect/portable ops.
 "std.upsert" = "exact:pg.insert_on_conflict"
