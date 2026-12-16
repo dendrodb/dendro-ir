@@ -187,3 +187,13 @@ allium analyse spec/*.allium             # findings []
   - 证据：`tests/source_comment.rs`、`tests/spec.rs`、dendro-gate `reports/e2e/*.json`
     （9 份 `silent_loss=0`）。
   - 遗留：A15/A17 的版本矩阵、依赖图与 spec→实现可追溯性仍未收口。
+
+- [x] **A20 — DuckDB 方言 op/属性/能力表注册**（2026-12-17）
+  - `ops/duckdb.td` 14 个 op（`rule`/`token`/`trivia`/`qualify`/`pivot`/
+    `unpivot`/`star`/`option`/`try_cast`/`interval`/`list_literal`/
+    `struct_literal`/`map_literal`/`lambda`）；`Dialect::Duckdb`；
+    `capabilities/duckdb-2.0.1.toml` + `REQUIRED_TARGETS` 第 4 目标；
+    verifier 属性/类型保持校验；`regen-ops` 支持 `StrAttr/I64Attr/BoolAttr/
+    ListAttr` 生成 `OpInfo.attrs`；`tests/duckdb_dialect.rs`。
+  - 证据：`regen-ops --check` / `regen-caps --check` 字节一致；`allium check`
+    对 `spec/sql-frontend.allium`（含 duckdb 方言与 profile 说明）零 error/warning。

@@ -160,7 +160,8 @@
     `option`/`try_cast`/`interval`/`list_literal`/`struct_literal`/`map_literal`/
     `lambda`）；`Dialect::Duckdb` 通道、verifier 属性校验、
     `capabilities/duckdb-2.0.1.toml` 与 `tests/duckdb_dialect.rs`；regen-ops
-    支持方言属性声明，regen-ops/regen-caps `--check` 字节一致。
+    支持方言属性声明，regen-ops/regen-caps `--check` 字节一致；`duckdb.option`
+    调整为类型保持 `Any` wrapper 并在 verifier 校验。
   - [ ] 剩余：AST/IR/wire 显式版本字段 + 三方 conformance 矩阵。
   - 验收：AST/IR/wire 版本字段 + 三方 rev 对齐 + conformance 矩阵 + lowering 迁移完成。
 
