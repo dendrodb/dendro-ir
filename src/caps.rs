@@ -101,7 +101,7 @@ pub struct TargetProfile {
 }
 
 impl TargetProfile {
-    /// `"pg-16"` / `"mysql-8.0"` / `"sqlite-3.50"`.
+    /// `"pg-16"` / `"mysql-8.0"` / `"sqlite-3.50"` / `"duckdb-2.0.1"`.
     pub fn id(&self) -> String {
         format!("{}-{}", self.dialect, self.version)
     }
@@ -174,7 +174,7 @@ mod tests {
 
     #[test]
     fn generated_targets_are_lookupable_and_unique() {
-        assert!(targets().len() >= 3);
+        assert!(targets().len() >= 4);
         assert_ne!(super::source_hash(), 0);
         for target in targets() {
             let id = target.id();

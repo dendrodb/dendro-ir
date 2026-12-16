@@ -110,6 +110,10 @@ int 也可能是 text，`NULL` 没有类型）。`types` 是按列顺序的逗�
 |---|---|---|---|
 | `std.comment` | `Any` | 与输入同类型 | `kind` (`line_dash`/`line_hash`/`block`/`hint_block`), `text`, `placement` (`before`/`after`) |
 | `mysql.optimizer_hint`（方言通道） | `Any` | 与输入同类型 | `text` 等；MySQL `/*+ ... */` 保留为方言节点，不混入 `std.comment` |
+| `duckdb.qualify` / `duckdb.pivot` / `duckdb.unpivot` / `duckdb.star` / `duckdb.option` / `duckdb.try_cast` / `duckdb.interval` / `duckdb.list_literal` / `duckdb.struct_literal` / `duckdb.map_literal` / `duckdb.lambda`（方言通道） | 按 op 声明（关系/标量） | 按 op 声明 | DuckDB 语义扩展的结构化 op；`duckdb.option` 保留 `from_first`/`group_by_all`/`order_by_all`/`limit_percent` 等影响重构的选项 |
+| `duckdb.rule` / `duckdb.token` / `duckdb.trivia`（方言通道） | 规则：variadic children；token/trivia：— | `Any` | `rule` / `kind`+`text` / `kind`+`text`+`before_token`；用于尚未建模为语义 op 的 DuckDB 专有语法树（存 grammar rule 与 token 载荷，不存整句原始 SQL）和注释锚点 |
+
+`duckdb.*` 注册在 `ops/duckdb.td`，`regen-ops` 扩展支持方言属性（`StrAttr`/`I64Attr`/`BoolAttr`/`ListAttr`），capability 表为 `capabilities/duckdb-2.0.1.toml`。
 
 Phase-1 e2e 契约（SQL→IR→SQL→IR，源 span 除外逐项相等）：
 

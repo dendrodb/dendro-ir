@@ -1,0 +1,77 @@
+# Capability table: DuckDB 2.0.1 (vendored PEG grammar v2.0.1).
+#
+# See `pg-16.toml` for the restricted TOML subset.  Re-run `regen-caps` after
+# every edit.
+
+[target.duckdb-2.0.1]
+
+# Baseline std ops (P4a mandatory coverage).
+"std.values" = "native"
+"std.scan" = "native"
+"std.filter" = "native"
+"std.project" = "native"
+"std.join" = "native"
+"std.aggregate" = "native"
+"std.distinct" = "native"
+"std.sort" = "native"
+"std.limit" = "native"
+"std.setop" = "native"
+"std.cte" = "native"
+"std.return" = "native"
+"std.expr" = "native"
+
+# Typed expression SSA (P1c-2).  P4b2 renders these forms for every
+# target through the shared query emitter; they carry no dialect syntax.
+# Legacy column/binary/unary ops were removed with the G1 registry convergence.
+"std.literal" = "native"
+"std.cast" = "native"
+"std.function" = "native"
+"std.case" = "native"
+"std.is_null" = "native"
+"std.in_list" = "native"
+"std.between" = "native"
+"std.like" = "native"
+"std.json_get" = "native"
+"std.array_index" = "native"
+"std.array_literal" = "native"
+"std.nested" = "native"
+"std.comment" = "native"
+"std.field" = "native"
+"std.arith" = "native"
+"std.compare" = "native"
+"std.logic" = "native"
+"std.concat" = "native"
+"std.not" = "native"
+"std.bool_literal" = "native"
+"std.neg" = "native"
+"std.pos" = "native"
+
+# Representative dialect/portable ops.
+"std.upsert" = "native"
+"std.returning" = "native"
+"std.distinct_on" = "native"
+"std.grouping_sets" = "native"
+"std.lateral_join" = "native"
+"std.scalar_subquery" = "native"
+"pg.distinct_on" = "native"
+"pg.returning" = "native"
+"mysql.on_duplicate_key_update" = "exact:std.upsert"
+"mysql.index_hint" = "drop:performance"
+"mysql.optimizer_hint" = "drop:performance"
+"sqlite.indexed_by" = "drop:performance"
+
+# DuckDB dialect ops.
+"duckdb.rule" = "native"
+"duckdb.token" = "native"
+"duckdb.trivia" = "native"
+"duckdb.qualify" = "native"
+"duckdb.pivot" = "native"
+"duckdb.unpivot" = "native"
+"duckdb.star" = "native"
+"duckdb.option" = "native"
+"duckdb.try_cast" = "native"
+"duckdb.interval" = "native"
+"duckdb.list_literal" = "native"
+"duckdb.struct_literal" = "native"
+"duckdb.map_literal" = "native"
+"duckdb.lambda" = "native"

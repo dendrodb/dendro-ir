@@ -35,7 +35,7 @@ const FNV_PRIME: u32 = 0x0100_0193;
 
 /// P4a target matrix.  Adding a target/version is a deliberate generator
 /// change, not a silent data edit.
-const REQUIRED_TARGETS: [&str; 3] = ["pg-16", "mysql-8.0", "sqlite-3.50"];
+const REQUIRED_TARGETS: [&str; 4] = ["pg-16", "mysql-8.0", "sqlite-3.50", "duckdb-2.0.1"];
 
 /// Ops every target must have an explicit row for: the baseline relational
 /// core (P4 spec item 4) plus the representative dialect/portable ops.
@@ -378,9 +378,9 @@ fn parse_target_id(id: &str) -> Result<(String, String)> {
     let (dialect, version) = id
         .split_once('-')
         .ok_or_else(|| format!("target `{id}` must be `<dialect>-<version>`"))?;
-    if !matches!(dialect, "pg" | "mysql" | "sqlite") {
+    if !matches!(dialect, "pg" | "mysql" | "sqlite" | "duckdb") {
         return Err(format!(
-            "unknown target dialect `{dialect}` (known: pg, mysql, sqlite)"
+            "unknown target dialect `{dialect}` (known: pg, mysql, sqlite, duckdb)"
         ));
     }
     if !REQUIRED_TARGETS.contains(&id) {

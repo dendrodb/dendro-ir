@@ -1,5 +1,5 @@
 //! IR channel contract: standard (`std.*`) vs dialect (`pg.*` / `mysql.*` /
-//! `sqlite.*`) namespaces, validated against the registered op metadata.
+//! `sqlite.*` / `duckdb.*`) namespaces, validated against registered op metadata.
 
 use dendro_ir::channel::{channel_of_op, check_channel, Channel, Dialect};
 
@@ -25,6 +25,14 @@ fn registered_ops_classify_into_expected_channels() {
         channel_of_op("sqlite.indexed_by").unwrap(),
         Channel::Dialect(Dialect::Sqlite)
     );
+    assert_eq!(
+        channel_of_op("duckdb.qualify").unwrap(),
+        Channel::Dialect(Dialect::Duckdb)
+    );
+    assert_eq!(
+        channel_of_op("duckdb.token").unwrap(),
+        Channel::Dialect(Dialect::Duckdb)
+    );
 }
 
 #[test]
@@ -45,6 +53,10 @@ fn channel_check_accepts_matching_namespace_and_rejects_cross_channel() {
     let sqlite = Channel::Dialect(Dialect::Sqlite);
     assert!(check_channel(sqlite, "sqlite.indexed_by").is_ok());
     assert!(check_channel(sqlite, "std.scan").is_err());
+
+    let duckdb = Channel::Dialect(Dialect::Duckdb);
+    assert!(check_channel(duckdb, "duckdb.qualify").is_ok());
+    assert!(check_channel(duckdb, "sqlite.indexed_by").is_err());
 }
 
 #[test]
@@ -57,7 +69,7 @@ fn unregistered_ops_are_rejected_by_both_classifier_and_check() {
 
 #[test]
 fn dialect_names_and_prefixes_are_canonical() {
-    for dialect in [Dialect::Pg, Dialect::Mysql, Dialect::Sqlite] {
+    for dialect in [Dialect::Pg, Dialect::Mysql, Dialect::Sqlite, Dialect::Duckdb] {
         assert_eq!(dialect.name(), dialect.op_prefix());
         assert_eq!(Dialect::from_name(dialect.name()), Some(dialect));
         assert_eq!(dialect.to_string(), dialect.name());

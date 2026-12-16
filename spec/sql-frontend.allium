@@ -5,7 +5,7 @@
 -- This file defines the boundary contract; it is not type-aligned with
 -- dendro-ir Rust types.
 
-value SqlDialect { kind: pg | mysql | sqlite }
+value SqlDialect { kind: pg | mysql | sqlite | duckdb }
 
 value RoundtripLevel { kind: exact | optimized | equivalent | translated }
 
@@ -85,6 +85,10 @@ rule FrontendContractTracksStatements {
 -- lexical variants and dialect options must be encoded as structured IR
 -- nodes/attrs (`std.comment`, `<dialect>.*`), never dropped silently and never
 -- replayed from a hidden copy of the raw input SQL.
+-- DuckDB/SLT(Duck) profile includes SQLite syntax plus DuckDB grammar
+-- extensions; DuckDB-specific constructs travel in `duckdb.*` dialect ops
+-- (semantic ops or structured `duckdb.rule`/`duckdb.token`/`duckdb.trivia`
+-- nodes), while standard SQL keeps using `std.*`.
 value TriviaKind { kind: line_dash | line_hash | block | hint_block }
 value TriviaPlacement { kind: before | after | leading | trailing }
 

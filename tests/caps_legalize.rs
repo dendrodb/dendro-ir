@@ -152,7 +152,10 @@ const REPRESENTATIVE_OPS: [&str; 7] = [
 #[test]
 fn every_target_has_the_mandatory_capability_rows() {
     let ids: Vec<String> = targets().iter().map(|target| target.id()).collect();
-    assert_eq!(ids, vec!["mysql-8.0", "pg-16", "sqlite-3.50"]);
+    assert_eq!(
+            ids,
+            vec!["duckdb-2.0.1", "mysql-8.0", "pg-16", "sqlite-3.50"]
+        );
     for target in targets() {
         for op in BASELINE_OPS.iter().chain(REPRESENTATIVE_OPS.iter()) {
             assert!(

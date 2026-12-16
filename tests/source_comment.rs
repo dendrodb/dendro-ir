@@ -85,7 +85,7 @@ fn comment_requires_type_preserving_wrapper_and_valid_attrs() {
 #[test]
 fn comment_is_native_for_all_targets() {
     let module = module_with_comment();
-    for target in ["pg-16", "mysql-8.0", "sqlite-3.50"] {
+    for target in ["pg-16", "mysql-8.0", "sqlite-3.50", "duckdb-2.0.1"] {
         let report = legalize(&module, target, MigrationPolicy::default())
             .unwrap_or_else(|e| panic!("legalize {target}: {e}"));
         assert!(report.native.iter().any(|step| step.op == "std.comment"));

@@ -155,6 +155,12 @@
     9 份语料报告全部 `silent_loss=0`，supported/emitted/explicit_unsupported/
     parse_error 逐行分类；遗留 Unsupported 边界见 `docs/DESIGN-ir-std.md` §2.4
     与各仓 TODO；不存原始 SQL 回放。
+  - [x] 2026-12-17 DuckDB 方言词汇注册：`ops/duckdb.td` 定义 14 个 `duckdb.*` op
+    （结构化树 `rule`/`token`/`trivia` + `qualify`/`pivot`/`unpivot`/`star`/
+    `option`/`try_cast`/`interval`/`list_literal`/`struct_literal`/`map_literal`/
+    `lambda`）；`Dialect::Duckdb` 通道、verifier 属性校验、
+    `capabilities/duckdb-2.0.1.toml` 与 `tests/duckdb_dialect.rs`；regen-ops
+    支持方言属性声明，regen-ops/regen-caps `--check` 字节一致。
   - [ ] 剩余：AST/IR/wire 显式版本字段 + 三方 conformance 矩阵。
   - 验收：AST/IR/wire 版本字段 + 三方 rev 对齐 + conformance 矩阵 + lowering 迁移完成。
 

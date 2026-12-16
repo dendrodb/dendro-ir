@@ -646,6 +646,40 @@ fn check_schema(module: &Module, index: usize, op: &Operation) -> Result<(), Str
                 ));
             }
         }
+        "duckdb.rule" => {
+            if !matches!(op.attrs.get("rule"), Some(crate::model::Attr::Str(rule)) if !rule.is_empty()) {
+                return fail("duckdb.rule needs a non-empty `rule` attribute".to_string());
+            }
+        }
+        "duckdb.token" => {
+            let known = matches!(
+                op.attrs.get("kind"),
+                Some(crate::model::Attr::Str(kind))
+                    if matches!(kind.as_str(), "keyword" | "identifier" | "number" | "string" | "operator" | "literal")
+            );
+            if !known {
+                return fail("duckdb.token needs kind=keyword|identifier|number|string|operator|literal".to_string());
+            }
+            if !matches!(op.attrs.get("text"), Some(crate::model::Attr::Str(text)) if !text.is_empty()) {
+                return fail("duckdb.token needs a non-empty `text` attribute".to_string());
+            }
+        }
+        "duckdb.trivia" => {
+            let known = matches!(
+                op.attrs.get("kind"),
+                Some(crate::model::Attr::Str(kind))
+                    if matches!(kind.as_str(), "line_dash" | "line_hash" | "block" | "hint_block")
+            );
+            if !known {
+                return fail("duckdb.trivia needs kind=line_dash|line_hash|block|hint_block".to_string());
+            }
+            if !matches!(op.attrs.get("text"), Some(crate::model::Attr::Str(text)) if !text.is_empty()) {
+                return fail("duckdb.trivia needs a non-empty `text` attribute".to_string());
+            }
+            if !matches!(op.attrs.get("before_token"), Some(crate::model::Attr::Int(value)) if *value >= 0) {
+                return fail("duckdb.trivia needs a non-negative `before_token` attribute".to_string());
+            }
+        }
         _ => {}
     }
     Ok(())

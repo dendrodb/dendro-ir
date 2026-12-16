@@ -335,6 +335,17 @@ struct PortDecl {
     optional: bool,
 }
 
+struct AttrDecl {
+    name: String,
+    /// `str` / `i64` / `bool` / `col_id` / `list:str` ...
+    kind: String,
+}
+
+enum PortOrAttr {
+    Port(PortDecl),
+    Attr(AttrDecl),
+}
+
 enum ConstraintExpr {
     Atom(String),
     AnyOf(Vec<String>),
@@ -346,6 +357,7 @@ struct OpDecl {
     traits: Vec<String>,
     arguments: Vec<PortDecl>,
     results: Vec<PortDecl>,
+    attrs: Vec<AttrDecl>,
     portability: String,
     assembly_format: String,
 }
@@ -442,13 +454,14 @@ impl Parser {
                     }
                     self.expect(Tok::RBracket)?;
                     self.expect(Tok::Gt)?;
-                    let (arguments, results, portability, assembly_format) = self.parse_body()?;
+                    let (arguments, results, attrs, portability, assembly_format) = self.parse_body()?;
                     ops.push(OpDecl {
                         ident,
                         name,
                         traits,
                         arguments,
                         results,
+                        attrs,
                         portability,
                         assembly_format,
                     });
@@ -463,10 +476,13 @@ impl Parser {
         Ok((types, ops))
     }
 
-    fn parse_body(&mut self) -> Result<(Vec<PortDecl>, Vec<PortDecl>, String, String)> {
+    fn parse_body(
+        &mut self,
+    ) -> Result<(Vec<PortDecl>, Vec<PortDecl>, Vec<AttrDecl>, String, String)> {
         self.expect(Tok::LBrace)?;
         let mut arguments = None;
         let mut results = None;
+        let mut attrs = Vec::new();
         let mut portability = None;
         let mut assembly_format = None;
         while self.peek() != Some(&Tok::RBrace) {
@@ -477,8 +493,16 @@ impl Parser {
             let field = self.expect_ident()?;
             self.expect(Tok::Eq)?;
             match field.as_str() {
-                "arguments" => arguments = Some(self.parse_ports("ins")?),
-                "results" => results = Some(self.parse_ports("outs")?),
+                "arguments" => {
+                    let (ports, attr_decls) = self.parse_ports("ins")?;
+                    arguments = Some(ports);
+                    attrs.extend(attr_decls);
+                }
+                "results" => {
+                    let (ports, attr_decls) = self.parse_ports("outs")?;
+                    results = Some(ports);
+                    attrs.extend(attr_decls);
+                }
                 "portability" => portability = Some(self.expect_str()?),
                 "assemblyFormat" => assembly_format = Some(self.expect_str()?),
                 other => return Err(format!("unknown op field `{other}`")),
@@ -489,17 +513,22 @@ impl Parser {
         Ok((
             arguments.ok_or("missing `let arguments`")?,
             results.ok_or("missing `let results`")?,
+            attrs,
             portability.ok_or("missing `let portability`")?,
             assembly_format.ok_or("missing `let assemblyFormat`")?,
         ))
     }
 
-    fn parse_ports(&mut self, direction: &str) -> Result<Vec<PortDecl>> {
+    fn parse_ports(&mut self, direction: &str) -> Result<(Vec<PortDecl>, Vec<AttrDecl>)> {
         self.expect(Tok::LParen)?;
         self.expect_ident_value(direction)?;
         let mut ports = Vec::new();
+        let mut attrs = Vec::new();
         while self.peek() != Some(&Tok::RParen) {
-            ports.push(self.parse_port()?);
+            match self.parse_port_or_attr()? {
+                PortOrAttr::Port(port) => ports.push(port),
+                PortOrAttr::Attr(attr) => attrs.push(attr),
+            }
             if self.peek() == Some(&Tok::Comma) {
                 self.bump();
             } else {
@@ -507,10 +536,41 @@ impl Parser {
             }
         }
         self.expect(Tok::RParen)?;
-        Ok(ports)
+        Ok((ports, attrs))
     }
 
-    fn parse_port(&mut self) -> Result<PortDecl> {
+    fn parse_port_or_attr(&mut self) -> Result<PortOrAttr> {
+        if let Some(Tok::Ident(ident)) = self.peek() {
+            let attr_atom = match ident.as_str() {
+                "StrAttr" => Some("str"),
+                "I64Attr" => Some("i64"),
+                "BoolAttr" => Some("bool"),
+                "ColIdAttr" => Some("col_id"),
+                "ListAttr" => Some("list"),
+                _ => None,
+            };
+            if let Some(kind) = attr_atom {
+                let wrapper = ident.clone();
+                self.bump();
+                let kind = if wrapper == "ListAttr" {
+                    self.expect(Tok::Lt)?;
+                    let inner = match self.expect_ident()?.as_str() {
+                        "StrAttr" => "str",
+                        "I64Attr" => "i64",
+                        "BoolAttr" => "bool",
+                        other => return Err(format!("unknown ListAttr element `{other}`")),
+                    };
+                    self.expect(Tok::Gt)?;
+                    format!("list:{inner}")
+                } else {
+                    kind.to_string()
+                };
+                self.expect(Tok::Colon)?;
+                self.expect(Tok::Dollar)?;
+                let name = self.expect_ident()?;
+                return Ok(PortOrAttr::Attr(AttrDecl { name, kind }));
+            }
+        }
         let mut optional = false;
         let mut variadic = false;
         let wrapper = match self.peek() {
@@ -551,12 +611,12 @@ impl Parser {
         self.expect(Tok::Colon)?;
         self.expect(Tok::Dollar)?;
         let name = self.expect_ident()?;
-        Ok(PortDecl {
+        Ok(PortOrAttr::Port(PortDecl {
             name,
             constraint,
             variadic,
             optional,
-        })
+        }))
     }
 }
 
@@ -610,7 +670,7 @@ const TRAITS: [&str; 7] = [
     "Hint",
     "Droppable",
 ];
-const NAMESPACES: [&str; 4] = ["std", "pg", "mysql", "sqlite"];
+const NAMESPACES: [&str; 5] = ["std", "pg", "mysql", "sqlite", "duckdb"];
 
 fn validate_types(type_keys: &BTreeMap<String, String>) -> Result<()> {
     if type_keys.is_empty() {
@@ -658,6 +718,27 @@ fn validate_ops(ops: &[OpDecl], type_keys: &BTreeMap<String, String>) -> Result<
         }
         validate_ports(&op.name, "operands", &op.arguments, type_keys)?;
         validate_ports(&op.name, "results", &op.results, type_keys)?;
+        let mut attr_names = BTreeSet::new();
+        for attr in &op.attrs {
+            if !attr_names.insert(attr.name.clone()) {
+                return Err(format!(
+                    "op `{}`: duplicate attribute `{}`",
+                    op.name, attr.name
+                ));
+            }
+            let valid_kind = match attr.kind.as_str() {
+                "str" | "i64" | "bool" | "col_id" => true,
+                other => other
+                    .strip_prefix("list:")
+                    .is_some_and(|inner| matches!(inner, "str" | "i64" | "bool")),
+            };
+            if !valid_kind {
+                return Err(format!(
+                    "op `{}`: attribute `{}` has unknown kind `{}`",
+                    op.name, attr.name, attr.kind
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -690,7 +771,7 @@ fn validate_op_name(name: &str) -> Result<()> {
 
 fn validate_portability(value: &str) -> Result<()> {
     if let Some(dialect) = value.strip_prefix("dialect:") {
-        if dialect != "pg" && dialect != "mysql" && dialect != "sqlite" {
+        if dialect != "pg" && dialect != "mysql" && dialect != "sqlite" && dialect != "duckdb" {
             return Err(format!(
                 "unknown dialect `{dialect}` in portability `{value}`"
             ));
@@ -794,7 +875,7 @@ fn generate(sources: &[SourceFile], registry: &Registry) -> Result<String> {
     writeln!(out).expect("writing to String cannot fail");
     writeln!(
         out,
-        "use crate::ops::{{Constraint, OpInfo, Port, Portability, Trait}};"
+        "use crate::ops::{{AttrInfo, AttrKind, Constraint, OpInfo, Port, Portability, Trait}};"
     )
     .expect("writing to String cannot fail");
     writeln!(out).expect("writing to String cannot fail");
@@ -816,7 +897,7 @@ fn generate(sources: &[SourceFile], registry: &Registry) -> Result<String> {
         writeln!(out, "        name: {:?},", op.name).expect("writing to String cannot fail");
         emit_ports(&mut out, "operands", &op.arguments, &registry.type_keys)?;
         emit_ports(&mut out, "results", &op.results, &registry.type_keys)?;
-        writeln!(out, "        attrs: &[],").expect("writing to String cannot fail");
+        emit_attrs(&mut out, &op.attrs);
         writeln!(out, "        regions: &[],").expect("writing to String cannot fail");
         writeln!(out, "        successors: &[],").expect("writing to String cannot fail");
         emit_traits(&mut out, &op.traits)?;
@@ -832,6 +913,29 @@ fn generate(sources: &[SourceFile], registry: &Registry) -> Result<String> {
     }
     writeln!(out, "];").expect("writing to String cannot fail");
     Ok(out)
+}
+
+fn emit_attrs(out: &mut String, attrs: &[AttrDecl]) {
+    if attrs.is_empty() {
+        writeln!(out, "        attrs: &[],").expect("writing to String cannot fail");
+        return;
+    }
+    writeln!(out, "        attrs: &[").expect("writing to String cannot fail");
+    for attr in attrs {
+        let kind = match attr.kind.split_once(':') {
+            Some(("list", inner)) => {
+                format!("AttrKind::List(&AttrKind::Atom({:?}))", inner)
+            }
+            _ => format!("AttrKind::Atom({:?})", attr.kind),
+        };
+        writeln!(
+            out,
+            "            AttrInfo {{ name: {:?}, kind: {} }},",
+            attr.name, kind
+        )
+        .expect("writing to String cannot fail");
+    }
+    writeln!(out, "        ],").expect("writing to String cannot fail");
 }
 
 fn emit_ports(

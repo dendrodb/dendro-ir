@@ -3,22 +3,104 @@
 // Source of truth: `crates/dendro-ir/capabilities/*.toml`.  Regenerate after
 // every capability change; `regen-caps --check` (run by the test suite) fails on drift.
 //
-// source_hash: 0x44b387c5
-//   capabilities/mysql-8.0.toml: 0xd548be62
-//   capabilities/pg-16.toml: 0x5dcb1cc0
-//   capabilities/sqlite-3.50.toml: 0x02f15f58
+// source_hash: 0xaec83427
+//   capabilities/duckdb-2.0.1.toml: 0xf4fdaaee
+//   capabilities/mysql-8.0.toml: 0x3b81a4be
+//   capabilities/pg-16.toml: 0xbd6cd758
+//   capabilities/sqlite-3.50.toml: 0x3bed5930
 
 use crate::caps::{Capability, LossKind, Support, TargetProfile};
 
-pub const SOURCE_HASH: u32 = 0x44b387c5;
+pub const SOURCE_HASH: u32 = 0xaec83427;
 
 // Layout is owned by the generator so `--check` can compare bytes exactly.
 #[rustfmt::skip]
 pub static TARGETS: &[TargetProfile] = &[
     TargetProfile {
+        dialect: "duckdb",
+        version: "2.0.1",
+        caps: &[
+            Capability { op: "duckdb.interval", support: Support::Native },
+            Capability { op: "duckdb.lambda", support: Support::Native },
+            Capability { op: "duckdb.list_literal", support: Support::Native },
+            Capability { op: "duckdb.map_literal", support: Support::Native },
+            Capability { op: "duckdb.option", support: Support::Native },
+            Capability { op: "duckdb.pivot", support: Support::Native },
+            Capability { op: "duckdb.qualify", support: Support::Native },
+            Capability { op: "duckdb.rule", support: Support::Native },
+            Capability { op: "duckdb.star", support: Support::Native },
+            Capability { op: "duckdb.struct_literal", support: Support::Native },
+            Capability { op: "duckdb.token", support: Support::Native },
+            Capability { op: "duckdb.trivia", support: Support::Native },
+            Capability { op: "duckdb.try_cast", support: Support::Native },
+            Capability { op: "duckdb.unpivot", support: Support::Native },
+            Capability { op: "mysql.index_hint", support: Support::Drop(LossKind::PerformanceOnly) },
+            Capability { op: "mysql.on_duplicate_key_update", support: Support::Exact("std.upsert") },
+            Capability { op: "mysql.optimizer_hint", support: Support::Drop(LossKind::PerformanceOnly) },
+            Capability { op: "pg.distinct_on", support: Support::Native },
+            Capability { op: "pg.returning", support: Support::Native },
+            Capability { op: "sqlite.indexed_by", support: Support::Drop(LossKind::PerformanceOnly) },
+            Capability { op: "std.aggregate", support: Support::Native },
+            Capability { op: "std.arith", support: Support::Native },
+            Capability { op: "std.array_index", support: Support::Native },
+            Capability { op: "std.array_literal", support: Support::Native },
+            Capability { op: "std.between", support: Support::Native },
+            Capability { op: "std.bool_literal", support: Support::Native },
+            Capability { op: "std.case", support: Support::Native },
+            Capability { op: "std.cast", support: Support::Native },
+            Capability { op: "std.comment", support: Support::Native },
+            Capability { op: "std.compare", support: Support::Native },
+            Capability { op: "std.concat", support: Support::Native },
+            Capability { op: "std.cte", support: Support::Native },
+            Capability { op: "std.distinct", support: Support::Native },
+            Capability { op: "std.distinct_on", support: Support::Native },
+            Capability { op: "std.expr", support: Support::Native },
+            Capability { op: "std.field", support: Support::Native },
+            Capability { op: "std.filter", support: Support::Native },
+            Capability { op: "std.function", support: Support::Native },
+            Capability { op: "std.grouping_sets", support: Support::Native },
+            Capability { op: "std.in_list", support: Support::Native },
+            Capability { op: "std.is_null", support: Support::Native },
+            Capability { op: "std.join", support: Support::Native },
+            Capability { op: "std.json_get", support: Support::Native },
+            Capability { op: "std.lateral_join", support: Support::Native },
+            Capability { op: "std.like", support: Support::Native },
+            Capability { op: "std.limit", support: Support::Native },
+            Capability { op: "std.literal", support: Support::Native },
+            Capability { op: "std.logic", support: Support::Native },
+            Capability { op: "std.neg", support: Support::Native },
+            Capability { op: "std.nested", support: Support::Native },
+            Capability { op: "std.not", support: Support::Native },
+            Capability { op: "std.pos", support: Support::Native },
+            Capability { op: "std.project", support: Support::Native },
+            Capability { op: "std.return", support: Support::Native },
+            Capability { op: "std.returning", support: Support::Native },
+            Capability { op: "std.scalar_subquery", support: Support::Native },
+            Capability { op: "std.scan", support: Support::Native },
+            Capability { op: "std.setop", support: Support::Native },
+            Capability { op: "std.sort", support: Support::Native },
+            Capability { op: "std.upsert", support: Support::Native },
+            Capability { op: "std.values", support: Support::Native },
+        ],
+    },
+    TargetProfile {
         dialect: "mysql",
         version: "8.0",
         caps: &[
+            Capability { op: "duckdb.interval", support: Support::Unsupported },
+            Capability { op: "duckdb.lambda", support: Support::Unsupported },
+            Capability { op: "duckdb.list_literal", support: Support::Unsupported },
+            Capability { op: "duckdb.map_literal", support: Support::Unsupported },
+            Capability { op: "duckdb.option", support: Support::Unsupported },
+            Capability { op: "duckdb.pivot", support: Support::Unsupported },
+            Capability { op: "duckdb.qualify", support: Support::Unsupported },
+            Capability { op: "duckdb.rule", support: Support::Unsupported },
+            Capability { op: "duckdb.star", support: Support::Unsupported },
+            Capability { op: "duckdb.struct_literal", support: Support::Unsupported },
+            Capability { op: "duckdb.token", support: Support::Unsupported },
+            Capability { op: "duckdb.trivia", support: Support::Drop(LossKind::MetadataOnly) },
+            Capability { op: "duckdb.try_cast", support: Support::Unsupported },
+            Capability { op: "duckdb.unpivot", support: Support::Unsupported },
             Capability { op: "mysql.index_hint", support: Support::Native },
             Capability { op: "mysql.on_duplicate_key_update", support: Support::Native },
             Capability { op: "mysql.optimizer_hint", support: Support::Native },
@@ -72,6 +154,20 @@ pub static TARGETS: &[TargetProfile] = &[
         dialect: "pg",
         version: "16",
         caps: &[
+            Capability { op: "duckdb.interval", support: Support::Unsupported },
+            Capability { op: "duckdb.lambda", support: Support::Unsupported },
+            Capability { op: "duckdb.list_literal", support: Support::Unsupported },
+            Capability { op: "duckdb.map_literal", support: Support::Unsupported },
+            Capability { op: "duckdb.option", support: Support::Unsupported },
+            Capability { op: "duckdb.pivot", support: Support::Unsupported },
+            Capability { op: "duckdb.qualify", support: Support::Unsupported },
+            Capability { op: "duckdb.rule", support: Support::Unsupported },
+            Capability { op: "duckdb.star", support: Support::Unsupported },
+            Capability { op: "duckdb.struct_literal", support: Support::Unsupported },
+            Capability { op: "duckdb.token", support: Support::Unsupported },
+            Capability { op: "duckdb.trivia", support: Support::Drop(LossKind::MetadataOnly) },
+            Capability { op: "duckdb.try_cast", support: Support::Unsupported },
+            Capability { op: "duckdb.unpivot", support: Support::Unsupported },
             Capability { op: "mysql.index_hint", support: Support::Drop(LossKind::PerformanceOnly) },
             Capability { op: "mysql.on_duplicate_key_update", support: Support::Exact("std.upsert") },
             Capability { op: "mysql.optimizer_hint", support: Support::Drop(LossKind::PerformanceOnly) },
@@ -125,6 +221,20 @@ pub static TARGETS: &[TargetProfile] = &[
         dialect: "sqlite",
         version: "3.50",
         caps: &[
+            Capability { op: "duckdb.interval", support: Support::Unsupported },
+            Capability { op: "duckdb.lambda", support: Support::Unsupported },
+            Capability { op: "duckdb.list_literal", support: Support::Unsupported },
+            Capability { op: "duckdb.map_literal", support: Support::Unsupported },
+            Capability { op: "duckdb.option", support: Support::Unsupported },
+            Capability { op: "duckdb.pivot", support: Support::Unsupported },
+            Capability { op: "duckdb.qualify", support: Support::Unsupported },
+            Capability { op: "duckdb.rule", support: Support::Unsupported },
+            Capability { op: "duckdb.star", support: Support::Unsupported },
+            Capability { op: "duckdb.struct_literal", support: Support::Unsupported },
+            Capability { op: "duckdb.token", support: Support::Unsupported },
+            Capability { op: "duckdb.trivia", support: Support::Drop(LossKind::MetadataOnly) },
+            Capability { op: "duckdb.try_cast", support: Support::Unsupported },
+            Capability { op: "duckdb.unpivot", support: Support::Unsupported },
             Capability { op: "mysql.index_hint", support: Support::Drop(LossKind::PerformanceOnly) },
             Capability { op: "mysql.on_duplicate_key_update", support: Support::Exact("std.upsert") },
             Capability { op: "mysql.optimizer_hint", support: Support::Drop(LossKind::PerformanceOnly) },

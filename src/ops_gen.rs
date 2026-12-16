@@ -3,19 +3,256 @@
 // Source of truth: `crates/dendro-ir/ops/*.td`.  Regenerate after every
 // definition change; `regen-ops --check` (run by the test suite) fails on drift.
 //
-// source_hash: 0x680c2686
-//   ops/constraints.td: 0x3b1b53a0
+// source_hash: 0xba5599f7
+//   ops/constraints.td: 0x3b86662d
+//   ops/duckdb.td: 0x5aeb02b6
 //   ops/mysql.td: 0x305224b8
 //   ops/pg.td: 0x1366cf8d
 //   ops/sqlite.td: 0x7160c51d
 
-use crate::ops::{Constraint, OpInfo, Port, Portability, Trait};
+use crate::ops::{AttrInfo, AttrKind, Constraint, OpInfo, Port, Portability, Trait};
 
-pub const SOURCE_HASH: u32 = 0x680c2686;
+pub const SOURCE_HASH: u32 = 0xba5599f7;
 
 // Layout is owned by the generator so `--check` can compare bytes exactly.
 #[rustfmt::skip]
 pub static OPS: &[OpInfo] = &[
+    OpInfo {
+        name: "duckdb.interval",
+        operands: &[],
+        results: &[
+            Port { name: "result", constraint: Constraint::Scalar, variadic: false, optional: false },
+        ],
+        attrs: &[
+            AttrInfo { name: "value", kind: AttrKind::Atom("str") },
+            AttrInfo { name: "unit", kind: AttrKind::Atom("str") },
+        ],
+        regions: &[],
+        successors: &[],
+        traits: &[Trait::Pure],
+        portability: Portability::Dialect("duckdb"),
+        assembly_format: "attr-dict `:` type($result)",
+    },
+    OpInfo {
+        name: "duckdb.lambda",
+        operands: &[
+            Port { name: "body", constraint: Constraint::Scalar, variadic: false, optional: false },
+        ],
+        results: &[
+            Port { name: "result", constraint: Constraint::Scalar, variadic: false, optional: false },
+        ],
+        attrs: &[
+            AttrInfo { name: "params", kind: AttrKind::Atom("str") },
+        ],
+        regions: &[],
+        successors: &[],
+        traits: &[Trait::Pure],
+        portability: Portability::Dialect("duckdb"),
+        assembly_format: "$body attr-dict `:` type($result)",
+    },
+    OpInfo {
+        name: "duckdb.list_literal",
+        operands: &[
+            Port { name: "items", constraint: Constraint::Scalar, variadic: true, optional: false },
+        ],
+        results: &[
+            Port { name: "result", constraint: Constraint::Scalar, variadic: false, optional: false },
+        ],
+        attrs: &[],
+        regions: &[],
+        successors: &[],
+        traits: &[Trait::Pure],
+        portability: Portability::Dialect("duckdb"),
+        assembly_format: "$items attr-dict `:` type($result)",
+    },
+    OpInfo {
+        name: "duckdb.map_literal",
+        operands: &[
+            Port { name: "items", constraint: Constraint::Scalar, variadic: true, optional: false },
+        ],
+        results: &[
+            Port { name: "result", constraint: Constraint::Scalar, variadic: false, optional: false },
+        ],
+        attrs: &[],
+        regions: &[],
+        successors: &[],
+        traits: &[Trait::Pure],
+        portability: Portability::Dialect("duckdb"),
+        assembly_format: "$items attr-dict `:` type($result)",
+    },
+    OpInfo {
+        name: "duckdb.option",
+        operands: &[
+            Port { name: "input", constraint: Constraint::AnyOf(&[Constraint::Plan, Constraint::Rel]), variadic: false, optional: false },
+        ],
+        results: &[
+            Port { name: "result", constraint: Constraint::AnyOf(&[Constraint::Plan, Constraint::Rel]), variadic: false, optional: false },
+        ],
+        attrs: &[
+            AttrInfo { name: "kind", kind: AttrKind::Atom("str") },
+            AttrInfo { name: "value", kind: AttrKind::Atom("str") },
+        ],
+        regions: &[],
+        successors: &[],
+        traits: &[Trait::Pure],
+        portability: Portability::Dialect("duckdb"),
+        assembly_format: "$input attr-dict `:` type($result)",
+    },
+    OpInfo {
+        name: "duckdb.pivot",
+        operands: &[
+            Port { name: "input", constraint: Constraint::AnyOf(&[Constraint::Plan, Constraint::Rel]), variadic: false, optional: false },
+            Port { name: "exprs", constraint: Constraint::AnyOf(&[Constraint::Scalar, Constraint::Bool]), variadic: true, optional: false },
+        ],
+        results: &[
+            Port { name: "result", constraint: Constraint::AnyOf(&[Constraint::Plan, Constraint::Rel]), variadic: false, optional: false },
+        ],
+        attrs: &[
+            AttrInfo { name: "spec", kind: AttrKind::Atom("str") },
+        ],
+        regions: &[],
+        successors: &[],
+        traits: &[Trait::Pure],
+        portability: Portability::Dialect("duckdb"),
+        assembly_format: "$input `,` $exprs attr-dict `:` type($result)",
+    },
+    OpInfo {
+        name: "duckdb.qualify",
+        operands: &[
+            Port { name: "input", constraint: Constraint::AnyOf(&[Constraint::Plan, Constraint::Rel]), variadic: false, optional: false },
+            Port { name: "pred", constraint: Constraint::Bool, variadic: false, optional: false },
+        ],
+        results: &[
+            Port { name: "result", constraint: Constraint::AnyOf(&[Constraint::Plan, Constraint::Rel]), variadic: false, optional: false },
+        ],
+        attrs: &[],
+        regions: &[],
+        successors: &[],
+        traits: &[Trait::Pure],
+        portability: Portability::Dialect("duckdb"),
+        assembly_format: "$input `,` $pred attr-dict `:` type($result)",
+    },
+    OpInfo {
+        name: "duckdb.rule",
+        operands: &[
+            Port { name: "children", constraint: Constraint::Any, variadic: true, optional: false },
+        ],
+        results: &[
+            Port { name: "result", constraint: Constraint::Any, variadic: false, optional: false },
+        ],
+        attrs: &[
+            AttrInfo { name: "rule", kind: AttrKind::Atom("str") },
+        ],
+        regions: &[],
+        successors: &[],
+        traits: &[Trait::Pure],
+        portability: Portability::Dialect("duckdb"),
+        assembly_format: "$children attr-dict `:` type($result)",
+    },
+    OpInfo {
+        name: "duckdb.star",
+        operands: &[
+            Port { name: "input", constraint: Constraint::AnyOf(&[Constraint::Plan, Constraint::Rel]), variadic: false, optional: false },
+            Port { name: "exprs", constraint: Constraint::Scalar, variadic: true, optional: false },
+        ],
+        results: &[
+            Port { name: "result", constraint: Constraint::AnyOf(&[Constraint::Plan, Constraint::Rel]), variadic: false, optional: false },
+        ],
+        attrs: &[
+            AttrInfo { name: "modifier", kind: AttrKind::Atom("str") },
+            AttrInfo { name: "names", kind: AttrKind::Atom("str") },
+        ],
+        regions: &[],
+        successors: &[],
+        traits: &[Trait::Pure],
+        portability: Portability::Dialect("duckdb"),
+        assembly_format: "$input `,` $exprs attr-dict `:` type($result)",
+    },
+    OpInfo {
+        name: "duckdb.struct_literal",
+        operands: &[
+            Port { name: "values", constraint: Constraint::Scalar, variadic: true, optional: false },
+        ],
+        results: &[
+            Port { name: "result", constraint: Constraint::Scalar, variadic: false, optional: false },
+        ],
+        attrs: &[
+            AttrInfo { name: "fields", kind: AttrKind::Atom("str") },
+        ],
+        regions: &[],
+        successors: &[],
+        traits: &[Trait::Pure],
+        portability: Portability::Dialect("duckdb"),
+        assembly_format: "$values attr-dict `:` type($result)",
+    },
+    OpInfo {
+        name: "duckdb.token",
+        operands: &[],
+        results: &[
+            Port { name: "result", constraint: Constraint::Any, variadic: false, optional: false },
+        ],
+        attrs: &[
+            AttrInfo { name: "kind", kind: AttrKind::Atom("str") },
+            AttrInfo { name: "text", kind: AttrKind::Atom("str") },
+        ],
+        regions: &[],
+        successors: &[],
+        traits: &[Trait::Pure],
+        portability: Portability::Dialect("duckdb"),
+        assembly_format: "attr-dict `:` type($result)",
+    },
+    OpInfo {
+        name: "duckdb.trivia",
+        operands: &[],
+        results: &[
+            Port { name: "result", constraint: Constraint::Any, variadic: false, optional: false },
+        ],
+        attrs: &[
+            AttrInfo { name: "kind", kind: AttrKind::Atom("str") },
+            AttrInfo { name: "text", kind: AttrKind::Atom("str") },
+            AttrInfo { name: "before_token", kind: AttrKind::Atom("i64") },
+        ],
+        regions: &[],
+        successors: &[],
+        traits: &[Trait::Pure, Trait::Hint, Trait::Droppable],
+        portability: Portability::Dialect("duckdb"),
+        assembly_format: "attr-dict `:` type($result)",
+    },
+    OpInfo {
+        name: "duckdb.try_cast",
+        operands: &[
+            Port { name: "input", constraint: Constraint::Scalar, variadic: false, optional: false },
+        ],
+        results: &[
+            Port { name: "result", constraint: Constraint::Scalar, variadic: false, optional: false },
+        ],
+        attrs: &[
+            AttrInfo { name: "target_type", kind: AttrKind::Atom("str") },
+        ],
+        regions: &[],
+        successors: &[],
+        traits: &[Trait::Pure],
+        portability: Portability::Dialect("duckdb"),
+        assembly_format: "$input attr-dict `:` type($result)",
+    },
+    OpInfo {
+        name: "duckdb.unpivot",
+        operands: &[
+            Port { name: "input", constraint: Constraint::AnyOf(&[Constraint::Plan, Constraint::Rel]), variadic: false, optional: false },
+            Port { name: "exprs", constraint: Constraint::AnyOf(&[Constraint::Scalar, Constraint::Bool]), variadic: true, optional: false },
+        ],
+        results: &[
+            Port { name: "result", constraint: Constraint::AnyOf(&[Constraint::Plan, Constraint::Rel]), variadic: false, optional: false },
+        ],
+        attrs: &[
+            AttrInfo { name: "spec", kind: AttrKind::Atom("str") },
+        ],
+        regions: &[],
+        successors: &[],
+        traits: &[Trait::Pure],
+        portability: Portability::Dialect("duckdb"),
+        assembly_format: "$input `,` $exprs attr-dict `:` type($result)",
+    },
     OpInfo {
         name: "mysql.index_hint",
         operands: &[

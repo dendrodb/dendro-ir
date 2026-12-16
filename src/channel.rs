@@ -4,8 +4,8 @@
 //! lowerings emit into the same SSA module.  SQL-standard constructs live in
 //! the **standard channel** (`std.*` ops, `Portability::Standard | Portable`);
 //! database-specific constructs live in the **dialect channel**
-//! (`pg.*` / `mysql.*` / `sqlite.*` ops, `Portability::Dialect(<name>)`) and
-//! are rewritten only by legalization.
+//! (`pg.*` / `mysql.*` / `sqlite.*` / `duckdb.*` ops,
+//! `Portability::Dialect(<name>)`) and are rewritten only by legalization.
 //!
 //! The channel vocabulary and validation are defined here in the IR crate so
 //! every frontend author shares one contract instead of re-declaring dialect
@@ -19,6 +19,7 @@ pub enum Dialect {
     Pg,
     Mysql,
     Sqlite,
+    Duckdb,
 }
 
 impl Dialect {
@@ -29,20 +30,22 @@ impl Dialect {
             Dialect::Pg => "pg",
             Dialect::Mysql => "mysql",
             Dialect::Sqlite => "sqlite",
+            Dialect::Duckdb => "duckdb",
         }
     }
 
-    /// Op-name namespace prefix (`pg.` / `mysql.` / `sqlite.`).
+    /// Op-name namespace prefix (`pg.` / `mysql.` / `sqlite.` / `duckdb.`).
     pub const fn op_prefix(self) -> &'static str {
         self.name()
     }
 
-    /// Resolve a dialect name (`"pg"` / `"mysql"` / `"sqlite"`).
+    /// Resolve a dialect name (`"pg"` / `"mysql"` / `"sqlite"` / `"duckdb"`).
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "pg" => Some(Dialect::Pg),
             "mysql" => Some(Dialect::Mysql),
             "sqlite" => Some(Dialect::Sqlite),
+            "duckdb" => Some(Dialect::Duckdb),
             _ => None,
         }
     }
@@ -59,7 +62,7 @@ impl core::fmt::Display for Dialect {
 pub enum Channel {
     /// SQL-standard core/portable ops (`std.*`).
     Standard,
-    /// Database-specific ops (`pg.*` / `mysql.*` / `sqlite.*`).
+    /// Database-specific ops (`pg.*` / `mysql.*` / `sqlite.*` / `duckdb.*`).
     Dialect(Dialect),
 }
 

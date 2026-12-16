@@ -30,8 +30,8 @@ impl Compatibility {
     }
 }
 
-/// `src` 物理类型能否作为 `target`（`"pg-16"` / `"mysql-8.0"` / `"sqlite-3.50"`，
-/// 或裸方言名）表示。
+/// `src` 物理类型能否作为 `target`（`"pg-16"` / `"mysql-8.0"` / `"sqlite-3.50"` /
+/// `"duckdb-2.0.1"`，或裸方言名）表示。
 pub fn compatible(src: &SqlType, target: &str) -> Compatibility {
     let dialect = target
         .split(['-', '_'])
@@ -42,6 +42,7 @@ pub fn compatible(src: &SqlType, target: &str) -> Compatibility {
         "pg" | "postgres" | "postgresql" => to_pg(src),
         "mysql" | "maria" | "mariadb" => to_mysql(src),
         "sqlite" | "sqlite3" => to_sqlite(src),
+        "duckdb" => to_duckdb(src),
         _ => Compatibility::No("unknown target dialect"),
     }
 }
@@ -144,6 +145,29 @@ fn to_sqlite(src: &SqlType) -> Compatibility {
         | SqlType::Text { .. }
         | SqlType::Date
         | SqlType::Timestamp { instant: false, .. } => Compatibility::Exact,
+    }
+}
+
+fn to_duckdb(src: &SqlType) -> Compatibility {
+    match src {
+        SqlType::Other { .. } => {
+            Compatibility::No("escape-hatch type has no cross-dialect spelling")
+        }
+        SqlType::Int { .. }
+        | SqlType::Bool
+        | SqlType::Float { .. }
+        | SqlType::Decimal { .. }
+        | SqlType::Text { .. }
+        | SqlType::Bytes { .. }
+        | SqlType::Date
+        | SqlType::Time { .. }
+        | SqlType::Timestamp { .. }
+        | SqlType::Interval
+        | SqlType::Json { .. }
+        | SqlType::Uuid
+        | SqlType::Enum { .. }
+        | SqlType::Vector { .. }
+        | SqlType::Array { .. } => Compatibility::Exact,
     }
 }
 

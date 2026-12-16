@@ -9,6 +9,7 @@ def Plan  : Std_Type<"plan">;   // v1 structural bridge relation: !plan
 def Rel   : Std_Type<"rel">;    // typed relation: !rel<...>
 def Bool  : Std_Type<"bool">;   // predicate / condition
 def Expr  : Std_Type<"expr">;   // opaque scalar expression (P1c-1); SSA in P1c-2
+def Scalar: Std_Type<"scalar">; // scalar expression (typed/SSA)
 def Table : Std_Type<"table">;  // table symbol: !table<...>
 def Token : Std_Type<"token">;  // effect token (DDL/DML serialization)
 def Any   : Std_Type<"any">;    // no constraint (constants, terminators, ...)
