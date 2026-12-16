@@ -80,5 +80,46 @@ rule FrontendContractTracksStatements {
 
 -- sqlite/ (C and Rust rewrite) is a parse-related library/oracle, not part of
 -- the dendro-gate wire boundary.
--- Level 1 compares canonical SQL: whitespace/comments are normalized before the
--- equality check; untouched statements may still replay their original text.
+-- Phase-1 reconstructibility compares IR structurally (source spans ignored):
+-- SQL -> IR1 -> SQL' -> IR2 must satisfy IR2 == IR1.  Comments, hints,
+-- lexical variants and dialect options must be encoded as structured IR
+-- nodes/attrs (`std.comment`, `<dialect>.*`), never dropped silently and never
+-- replayed from a hidden copy of the raw input SQL.
+value TriviaKind { kind: line_dash | line_hash | block | hint_block }
+value TriviaPlacement { kind: before | after | leading | trailing }
+
+entity TriviaEntry {
+    kind: TriviaKind
+    text: String
+    placement: TriviaPlacement
+    anchor_operation: Integer
+}
+
+entity ReconstructibilityReport {
+    total: Integer
+    supported: Integer
+    emitted: Integer
+    explicit_unsupported: Integer
+    parse_error: Integer
+    silent_loss: Integer
+}
+
+rule TriviaTextIsNeverEmpty {
+    when: trivia: TriviaEntry.created
+    ensures: trivia.text != ""
+}
+
+rule TriviaIsAnchored {
+    when: trivia: TriviaEntry.created
+    ensures: trivia.anchor_operation >= -1
+}
+
+rule ReconstructibilityClassifiesEveryRow {
+    when: report: ReconstructibilityReport.created
+    ensures: report.total = report.supported + report.explicit_unsupported + report.parse_error + report.silent_loss
+}
+
+rule ReconstructibilityHasNoSilentLoss {
+    when: report: ReconstructibilityReport.created
+    ensures: report.silent_loss = 0
+}

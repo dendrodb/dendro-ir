@@ -147,6 +147,15 @@
     （`std.field`/`std.arith`/`std.compare`/`std.logic`/`std.not`/
     `std.bool_literal`/region `std.cte`/`std.setop.kind` 等，95 目标
     936 通过 / 0 失败）。剩余验收：AST/IR/wire 版本字段与三方 conformance 矩阵。
+  - [x] 2026-12-17 关系算子/trivia 收口：`std.comment`/`std.neg`/`std.pos` 注册
+    （55 ops）、verifier 类型保持与属性校验、三目标 capability native、
+    `tests/source_comment.rs`；pin 对齐 dendro-ir `e4bd121` / dendro-parse
+    `cdf26e2` / dendro-gate `40d5027`+。
+  - [x] 2026-12-17 Phase-1 SQL e2e 重构门禁：PG/MySQL/SQLite/SLT(Duck smoke)
+    9 份语料报告全部 `silent_loss=0`，supported/emitted/explicit_unsupported/
+    parse_error 逐行分类；遗留 Unsupported 边界见 `docs/DESIGN-ir-std.md` §2.4
+    与各仓 TODO；不存原始 SQL 回放。
+  - [ ] 剩余：AST/IR/wire 显式版本字段 + 三方 conformance 矩阵。
   - 验收：AST/IR/wire 版本字段 + 三方 rev 对齐 + conformance 矩阵 + lowering 迁移完成。
 
 - [ ] **S7 文档状态校准**

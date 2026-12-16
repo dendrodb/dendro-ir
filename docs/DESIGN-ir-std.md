@@ -1,4 +1,4 @@
-# 设计：Dendro std dialect 初稿（semantic IR）
+# 设计：Dendro std dialect（semantic IR）
 
 > 对齐注意（2026-12-02，更新）：mono-repo 初始设计 ir-spec/02 的 PlanNode 使用
 > ColId + schema + placement/coverage。本草案已把 `std.field` 改为 ColId
@@ -33,7 +33,7 @@
 **硬约束**：`std.field` 必须接 relation；列引用不再是无源 `std.column`。
 关系值的列类型由 `!rel` 携带，verifier 才能检查列存在性与类型。
 
-## 2. std op 集合（35 个）
+## 2. std op 集合（55 个）
 
 ### 2.1 关系/结构
 
@@ -83,6 +83,8 @@ int 也可能是 text，`NULL` 没有类型）。`types` 是按列顺序的逗�
 | `std.compare` | `!scalar`, `!scalar` | `!bool` | `op` |
 | `std.logic` | `!bool`, `!bool` | `!bool` | `op` |
 | `std.not` | `!bool` | `!bool` | — |
+| `std.neg` | `!scalar` | `!scalar` | —（一元 `-`，保留精确语义） |
+| `std.pos` | `!scalar` | `!scalar` | —（一元 `+`，保留精确语义） |
 | `std.concat` | `!scalar`, `!scalar` | `!scalar` | — |
 | `std.cast` | `!scalar` | `!scalar` | `target_type`, `kind` |
 | `std.function` | variadic `!scalar` | `!scalar` | `name` |
@@ -101,6 +103,25 @@ int 也可能是 text，`NULL` 没有类型）。`types` 是按列顺序的逗�
 | `std.delete` | `!table`, `!bool` | `!token` | Effectful |
 | `std.return` | `Any` | — | Terminator |
 | `std.yield` | variadic `Any` | — | Terminator |
+
+### 2.4 Trivia 与重构不变量
+
+| Op | 操作数 | 结果 | 属性 |
+|---|---|---|---|
+| `std.comment` | `Any` | 与输入同类型 | `kind` (`line_dash`/`line_hash`/`block`/`hint_block`), `text`, `placement` (`before`/`after`) |
+| `mysql.optimizer_hint`（方言通道） | `Any` | 与输入同类型 | `text` 等；MySQL `/*+ ... */` 保留为方言节点，不混入 `std.comment` |
+
+Phase-1 e2e 契约（SQL→IR→SQL→IR，源 span 除外逐项相等）：
+
+- 所有信息必须由 IR 结构/属性/方言节点承载；**禁止**把原始 SQL 整串藏进 IR
+  再回放。注释/提示允许保留其原始词素作为 trivia 载荷。
+- 词法变体（关键字大小写、空白、数字/字符串写法、标识符引号）可规范化，
+  但规范化后必须重解析并重降到结构相等 IR；不能保真的方言选项/构造必须
+  显式 `Unsupported` 带 span，绝不静默丢弃。
+- 注释按锚点包装到目标 op（输入类型保持，verifier 校验）；行注释发射时补
+  换行；模块级 leading/trailing 注释以根包装保留顺序。
+- 语料门禁报告 `silent_loss == 0`；`supported`/`emitted`/`explicit_unsupported`/
+  `parse_error` 逐行分类（`dendro-gate/scripts/e2e_corpora.sh`）。
 
 ## 3. 关键设计选择
 
@@ -206,12 +227,18 @@ pretty form 由 `assemblyFormat` 生成 printer；canonical 仍是 generic。
 
 ## 8. 实施状态
 
-- `tools/tblgen/std.td`：35 个 std op，已由 `llvm-tblgen` 解析。
+- `tools/tblgen/std.td`：55 个 std op，已由 `llvm-tblgen` 解析。
 - `tools/tblgen/fixtures/std.json`：JSON 快照。
-- `src/schema_std_gen.rs`：`dendro-ir` 后端生成并编译。
+- `src/schema_std_gen.rs`：`dendro-ir` 后端生成并编译（含 `std.comment`/
+  `std.neg`/`std.pos`）；能力表 `capabilities/*.toml` 注册 native。
 - `tests/std_schema.rs`：relational core、field/relation、structured attrs、
   region、DML/token/terminator 断言。
+- `tests/source_comment.rs`：`std.comment` 注册/verifier/类型保持/属性校验/
+  三目标 native。
 - `tools/tblgen/tests/closed_loop.rs`：std fixture -> 两种输出字节级重生成。
+- 2026-12-17：dendro-parse 完成注释/提示 trivia 记录与关系算子 lowering；
+  dendro-gate 完成 `emit_ir`、SSA bridge/passes 迁移与 PG/MySQL/SLT 语料
+  e2e 门禁（9 份报告 `silent_loss=0`）。
 
-这不是最终 std 方言；下一步是把它接到 lowering/verifier，并把旧 `ops/std.td`
-的 41 个 legacy op 逐步迁到这套 schema。
+这不是最终 std 方言；后续新 op 仍须先改 `std.td` 并 regen，再在
+dendro-parse/dendro-gate 消费。
