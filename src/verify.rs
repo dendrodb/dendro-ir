@@ -495,7 +495,7 @@ fn check_typing(module: &Module, index: usize, op: &Operation) -> Result<(), Str
                     ));
                 }
             }
-            if !matches!(op.attrs.get("kind"), Some(Attr::Str(kind)) if matches!(kind.as_str(), "line_dash" | "line_hash" | "block")) {
+            if !matches!(op.attrs.get("kind"), Some(Attr::Str(kind)) if matches!(kind.as_str(), "line_dash" | "line_hash" | "block" | "hint_block")) {
                 return fail("std.comment needs kind=line_dash|line_hash|block".to_string());
             }
             if !matches!(op.attrs.get("text"), Some(Attr::Str(_))) {
