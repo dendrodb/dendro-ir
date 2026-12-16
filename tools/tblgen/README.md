@@ -40,7 +40,7 @@ The generator invokes `llvm-tblgen` from `PATH`; override with
   `Variadic`, `ListAttr`, `region`, `successor`).
 - `ops.example.td` — four ops exercising operands, variadic types, typed
   attrs, list attrs, and a region.
-- `std.td` — semantic std dialect (44 ops; see
+- `std.td` — semantic std dialect (55 ops; see
   `docs/DESIGN-ir-std.md`).
 - `fixtures/ops.example.json` — checked-in `llvm-tblgen --dump-json` output;
   the pure-Rust test does not need LLVM.

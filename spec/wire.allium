@@ -195,7 +195,7 @@ entity MysqlLongData {
     param_id: Integer
 }
 
-value MysqlCursorStatus { kind: none | exists | last_row_sent }
+value MysqlCursorStatus { kind: none | present | last_row_sent }
 
 entity MysqlCursor {
     stmt_id: Integer

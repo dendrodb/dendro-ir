@@ -179,3 +179,11 @@ allium analyse spec/*.allium             # findings []
   - 现状：spec 有 Session/Policy，但资源配额、取消、审计、metrics、SLO 没有产品级契约。
   - 方向：在 spec 中定义 session/tenant/资源/观测边界，再落到 dendro-gate/engine。
   - 验收：租户限流/审计/计量/取消的契约与测试。
+
+- [x] **A19 — Phase-1 SQL e2e 重构的 IR 契约收口**（2026-12-17）
+  - `std.comment`/`std.neg`/`std.pos` 注册（55 ops）、verifier 类型保持/属性校验、
+    三目标 capability native；`spec/sql-frontend.allium` 增加 trivia/reconstructibility
+    实体与规则；`docs/DESIGN-ir-std.md` §2.4 记录禁原始 SQL 回放与失败关闭不变量。
+  - 证据：`tests/source_comment.rs`、`tests/spec.rs`、dendro-gate `reports/e2e/*.json`
+    （9 份 `silent_loss=0`）。
+  - 遗留：A15/A17 的版本矩阵、依赖图与 spec→实现可追溯性仍未收口。
