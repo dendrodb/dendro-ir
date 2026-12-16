@@ -410,6 +410,22 @@ fn check_typing(module: &Module, index: usize, op: &Operation) -> Result<(), Str
             Ok(())
         }
         "std.window" => {
+            if op.attrs.contains_key("calls_len") {
+                let calls_len = match op.attrs.get("calls_len") {
+                    Some(Attr::Int(value)) if *value >= 0 => *value as usize,
+                    _ => return fail("calls_len must be a non-negative integer".to_string()),
+                };
+                for index in 0..calls_len {
+                    let prefix = format!("calls.{index}");
+                    if !matches!(op.attrs.get(&format!("{prefix}.func")), Some(Attr::Str(_))) {
+                        return fail(format!("window call {index} is missing func"));
+                    }
+                    if !matches!(op.attrs.get(&format!("{prefix}.display")), Some(Attr::Str(_))) {
+                        return fail(format!("window call {index} is missing display"));
+                    }
+                }
+                return Ok(());
+            }
             let indices = |name: &str| -> Result<Vec<usize>, String> {
                 let Some(Attr::Str(spec)) = op.attrs.get(name) else {
                     return Ok(Vec::new());

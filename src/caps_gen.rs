@@ -3,14 +3,14 @@
 // Source of truth: `crates/dendro-ir/capabilities/*.toml`.  Regenerate after
 // every capability change; `regen-caps --check` (run by the test suite) fails on drift.
 //
-// source_hash: 0x09b71002
-//   capabilities/mysql-8.0.toml: 0x8fee83cb
-//   capabilities/pg-16.toml: 0x651ed65f
-//   capabilities/sqlite-3.50.toml: 0x4c44dd6f
+// source_hash: 0x44b387c5
+//   capabilities/mysql-8.0.toml: 0xd548be62
+//   capabilities/pg-16.toml: 0x5dcb1cc0
+//   capabilities/sqlite-3.50.toml: 0x02f15f58
 
 use crate::caps::{Capability, LossKind, Support, TargetProfile};
 
-pub const SOURCE_HASH: u32 = 0x09b71002;
+pub const SOURCE_HASH: u32 = 0x44b387c5;
 
 // Layout is owned by the generator so `--check` can compare bytes exactly.
 #[rustfmt::skip]
@@ -26,16 +26,21 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "pg.returning", support: Support::Unsupported },
             Capability { op: "sqlite.indexed_by", support: Support::Lossy("mysql.index_hint", LossKind::PerformanceOnly) },
             Capability { op: "std.aggregate", support: Support::Native },
+            Capability { op: "std.arith", support: Support::Native },
             Capability { op: "std.array_index", support: Support::Native },
             Capability { op: "std.array_literal", support: Support::Native },
             Capability { op: "std.between", support: Support::Native },
+            Capability { op: "std.bool_literal", support: Support::Native },
             Capability { op: "std.case", support: Support::Native },
             Capability { op: "std.cast", support: Support::Native },
             Capability { op: "std.comment", support: Support::Native },
+            Capability { op: "std.compare", support: Support::Native },
+            Capability { op: "std.concat", support: Support::Native },
             Capability { op: "std.cte", support: Support::Native },
             Capability { op: "std.distinct", support: Support::Native },
             Capability { op: "std.distinct_on", support: Support::Native },
             Capability { op: "std.expr", support: Support::Native },
+            Capability { op: "std.field", support: Support::Native },
             Capability { op: "std.filter", support: Support::Native },
             Capability { op: "std.function", support: Support::Native },
             Capability { op: "std.grouping_sets", support: Support::Native },
@@ -47,7 +52,11 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "std.like", support: Support::Native },
             Capability { op: "std.limit", support: Support::Native },
             Capability { op: "std.literal", support: Support::Native },
+            Capability { op: "std.logic", support: Support::Native },
+            Capability { op: "std.neg", support: Support::Native },
             Capability { op: "std.nested", support: Support::Native },
+            Capability { op: "std.not", support: Support::Native },
+            Capability { op: "std.pos", support: Support::Native },
             Capability { op: "std.project", support: Support::Native },
             Capability { op: "std.return", support: Support::Native },
             Capability { op: "std.returning", support: Support::Unsupported },
@@ -70,16 +79,21 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "pg.returning", support: Support::Native },
             Capability { op: "sqlite.indexed_by", support: Support::Drop(LossKind::PerformanceOnly) },
             Capability { op: "std.aggregate", support: Support::Native },
+            Capability { op: "std.arith", support: Support::Native },
             Capability { op: "std.array_index", support: Support::Native },
             Capability { op: "std.array_literal", support: Support::Native },
             Capability { op: "std.between", support: Support::Native },
+            Capability { op: "std.bool_literal", support: Support::Native },
             Capability { op: "std.case", support: Support::Native },
             Capability { op: "std.cast", support: Support::Native },
             Capability { op: "std.comment", support: Support::Native },
+            Capability { op: "std.compare", support: Support::Native },
+            Capability { op: "std.concat", support: Support::Native },
             Capability { op: "std.cte", support: Support::Native },
             Capability { op: "std.distinct", support: Support::Native },
             Capability { op: "std.distinct_on", support: Support::Native },
             Capability { op: "std.expr", support: Support::Native },
+            Capability { op: "std.field", support: Support::Native },
             Capability { op: "std.filter", support: Support::Native },
             Capability { op: "std.function", support: Support::Native },
             Capability { op: "std.grouping_sets", support: Support::Native },
@@ -91,7 +105,11 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "std.like", support: Support::Native },
             Capability { op: "std.limit", support: Support::Native },
             Capability { op: "std.literal", support: Support::Native },
+            Capability { op: "std.logic", support: Support::Native },
+            Capability { op: "std.neg", support: Support::Native },
             Capability { op: "std.nested", support: Support::Native },
+            Capability { op: "std.not", support: Support::Native },
+            Capability { op: "std.pos", support: Support::Native },
             Capability { op: "std.project", support: Support::Native },
             Capability { op: "std.return", support: Support::Native },
             Capability { op: "std.returning", support: Support::Native },
@@ -114,16 +132,21 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "pg.returning", support: Support::Native },
             Capability { op: "sqlite.indexed_by", support: Support::Native },
             Capability { op: "std.aggregate", support: Support::Native },
+            Capability { op: "std.arith", support: Support::Native },
             Capability { op: "std.array_index", support: Support::Native },
             Capability { op: "std.array_literal", support: Support::Native },
             Capability { op: "std.between", support: Support::Native },
+            Capability { op: "std.bool_literal", support: Support::Native },
             Capability { op: "std.case", support: Support::Native },
             Capability { op: "std.cast", support: Support::Native },
             Capability { op: "std.comment", support: Support::Native },
+            Capability { op: "std.compare", support: Support::Native },
+            Capability { op: "std.concat", support: Support::Native },
             Capability { op: "std.cte", support: Support::Native },
             Capability { op: "std.distinct", support: Support::Native },
             Capability { op: "std.distinct_on", support: Support::Native },
             Capability { op: "std.expr", support: Support::Native },
+            Capability { op: "std.field", support: Support::Native },
             Capability { op: "std.filter", support: Support::Native },
             Capability { op: "std.function", support: Support::Native },
             Capability { op: "std.grouping_sets", support: Support::Native },
@@ -135,7 +158,11 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "std.like", support: Support::Native },
             Capability { op: "std.limit", support: Support::Native },
             Capability { op: "std.literal", support: Support::Native },
+            Capability { op: "std.logic", support: Support::Native },
+            Capability { op: "std.neg", support: Support::Native },
             Capability { op: "std.nested", support: Support::Native },
+            Capability { op: "std.not", support: Support::Native },
+            Capability { op: "std.pos", support: Support::Native },
             Capability { op: "std.project", support: Support::Native },
             Capability { op: "std.return", support: Support::Native },
             Capability { op: "std.returning", support: Support::Native },

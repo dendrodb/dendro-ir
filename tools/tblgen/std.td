@@ -176,6 +176,21 @@ def Not : Std_Op<"not", [Pure]> {
   let assemblyFormat = "$input attr-dict `:` type($result)";
 }
 
+def Neg : Std_Op<"neg", [Pure]> {
+  // Unary minus (`-expr`), kept distinct from binary subtraction so AST/Plan
+  // reconstruction is exact.
+  let arguments = (ins Scalar:$input);
+  let results = (outs Scalar:$result);
+  let assemblyFormat = "$input attr-dict `:` type($result)";
+}
+
+def Pos : Std_Op<"pos", [Pure]> {
+  // Unary plus (`+expr`).
+  let arguments = (ins Scalar:$input);
+  let results = (outs Scalar:$result);
+  let assemblyFormat = "$input attr-dict `:` type($result)";
+}
+
 def Concat : Std_Op<"concat", [Pure]> {
   let arguments = (ins Scalar:$lhs, Scalar:$rhs);
   let results = (outs Scalar:$result);

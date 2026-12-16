@@ -36,6 +36,15 @@
 "std.array_literal" = "native"
 "std.nested" = "native"
 "std.comment" = "native"
+"std.field" = "native"
+"std.arith" = "native"
+"std.compare" = "native"
+"std.logic" = "native"
+"std.concat" = "native"
+"std.not" = "native"
+"std.bool_literal" = "native"
+"std.neg" = "native"
+"std.pos" = "native"
 
 # Representative dialect/portable ops.
 "std.upsert" = "exact:sqlite.on_conflict"
