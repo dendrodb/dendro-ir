@@ -392,15 +392,19 @@ fn check_typing(module: &Module, index: usize, op: &Operation) -> Result<(), Str
                 };
                 match name.as_str() {
                     "sum" | "avg" => {
-                        let ty = ty.ok_or_else(|| format!("{name} needs an argument"))?;
-                        if !is_numeric(ty) {
-                            return fail(format!("{name} argument must be numeric, got {ty:?}"));
+                        // SQLite accepts `sum(*)` in the grammar; only typed
+                        // arguments are checked here.
+                        if let Some(ty) = ty {
+                            if !is_numeric(ty) {
+                                return fail(format!("{name} argument must be numeric, got {ty:?}"));
+                            }
                         }
                     }
                     "min" | "max" => {
-                        let ty = ty.ok_or_else(|| format!("{name} needs an argument"))?;
-                        if !is_comparable(ty) {
-                            return fail(format!("{name} argument must be comparable, got {ty:?}"));
+                        if let Some(ty) = ty {
+                            if !is_comparable(ty) {
+                                return fail(format!("{name} argument must be comparable, got {ty:?}"));
+                            }
                         }
                     }
                     "count" => {}
