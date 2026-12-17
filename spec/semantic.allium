@@ -255,13 +255,30 @@ entity ResolvedSemanticRelation {
     physical_relation: String
     columns: List<ResolvedSemanticColumn>
     collections: List<ResolvedSemanticCollection>
+    policies: List<PolicyDef>
     versioning: RecordVersioning
+}
+
+entity SemanticAccessContext {
+    roles: List<String>
+    principal: String?
 }
 
 -- Contract root for analysers.
 entity Contract {
     snapshots: List<SemanticCatalogSnapshot>
     relations: List<ResolvedSemanticRelation>
+    access: List<SemanticAccessContext>
+}
+
+rule AccessContextHasRoles {
+    when: access: SemanticAccessContext.created
+    ensures: access.roles.count >= 0
+}
+
+rule ResolvedRelationPoliciesAreBounded {
+    when: relation: ResolvedSemanticRelation.created
+    ensures: relation.policies.count >= 0
 }
 
 rule ContractHasSnapshots {

@@ -461,6 +461,36 @@ pub struct PolicyDef {
     pub provenance: Vec<String>,
 }
 
+/// Caller/runtime access context used when lowering policy checks and row
+/// filters.  Roles are matched case-insensitively; an empty role set still
+/// permits policies whose `roles` list is empty (public policies).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SemanticAccessContext {
+    #[serde(default)]
+    pub roles: BTreeSet<String>,
+    #[serde(default)]
+    pub principal: Option<String>,
+}
+
+impl SemanticAccessContext {
+    pub fn with_roles<I, S>(roles: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        Self {
+            roles: roles.into_iter().map(Into::into).collect(),
+            principal: None,
+        }
+    }
+
+    pub fn has_role(&self, role: &str) -> bool {
+        self.roles
+            .iter()
+            .any(|candidate| candidate.eq_ignore_ascii_case(role))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SemanticTypeForm {
@@ -644,6 +674,10 @@ pub struct ResolvedSemanticRelation {
     pub columns: Vec<ResolvedSemanticColumn>,
     #[serde(default)]
     pub collections: Vec<ResolvedSemanticCollection>,
+    /// Policies attached to the resolved resource (entity/view/root aggregate)
+    /// evaluated by binder/lowering for field visibility and row filtering.
+    #[serde(default)]
+    pub policies: Vec<PolicyDef>,
     #[serde(default)]
     pub versioning: RecordVersioning,
 }
@@ -696,6 +730,17 @@ impl SemanticCatalogSnapshot {
 
     pub fn binding(&self, reference: &str) -> Option<&BindingDef> {
         self.bindings.get(bare_binding_id(reference))
+    }
+
+    fn policies_for_resources(&self, resources: &BTreeSet<String>) -> Vec<PolicyDef> {
+        let mut policies: Vec<PolicyDef> = self
+            .policies
+            .values()
+            .filter(|policy| resources.contains(&policy.resource))
+            .cloned()
+            .collect();
+        policies.sort_by(|a, b| a.id.cmp(&b.id));
+        policies
     }
 
     /// All fields exposed on an entity: its base fields plus fields from
@@ -851,6 +896,14 @@ impl SemanticCatalogSnapshot {
                 extension_id: field.extension_id.clone(),
             });
         }
+        let mut resources = BTreeSet::new();
+        resources.insert(entity.entity_ref());
+        for aggregate in self.aggregates.values() {
+            if aggregate.root == entity.entity_ref() {
+                resources.insert(aggregate.aggregate_ref());
+            }
+        }
+        let policies = self.policies_for_resources(&resources);
         Ok(Some(ResolvedSemanticRelation {
             snapshot_id: self.snapshot_id.clone(),
             object_id,
@@ -860,6 +913,7 @@ impl SemanticCatalogSnapshot {
             physical_relation: binding.relation_table_name(),
             columns,
             collections: Vec::new(),
+            policies,
             versioning: entity.versioning,
         }))
     }
@@ -1317,6 +1371,21 @@ impl SemanticCatalogSnapshot {
                 }
             }
             resolved.collections = self.resolve_view_collections(view, target_entity, dialect)?;
+            let mut resources = BTreeSet::new();
+            resources.insert(view.view_ref());
+            resources.insert(target_entity.entity_ref());
+            if view.target.starts_with("aggregate:") {
+                resources.insert(view.target.clone());
+            }
+            let mut attached: BTreeMap<String, PolicyDef> = resolved
+                .policies
+                .drain(..)
+                .map(|policy| (policy.id.clone(), policy))
+                .collect();
+            for policy in self.policies_for_resources(&resources) {
+                attached.insert(policy.id.clone(), policy);
+            }
+            resolved.policies = attached.into_values().collect();
             return Ok(Some(resolved));
         }
         Ok(None)

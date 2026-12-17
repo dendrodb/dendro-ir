@@ -586,6 +586,8 @@ pub struct RewriteContext<'a> {
     pub meta: &'a dyn MetaProvider,
     pub observability: Option<&'a dyn ObservabilityProvider>,
     pub semantic: Option<&'a dyn crate::semantic::SemanticProvider>,
+    /// Optional runtime caller roles for semantic policy field/row decisions.
+    pub access: Option<&'a crate::semantic::SemanticAccessContext>,
 }
 
 impl<'a> RewriteContext<'a> {
@@ -594,6 +596,7 @@ impl<'a> RewriteContext<'a> {
             meta,
             observability: None,
             semantic: None,
+            access: None,
         }
     }
 
@@ -605,6 +608,7 @@ impl<'a> RewriteContext<'a> {
             meta,
             observability: Some(observability),
             semantic: None,
+            access: None,
         }
     }
 
@@ -616,6 +620,7 @@ impl<'a> RewriteContext<'a> {
             meta,
             observability: None,
             semantic: Some(semantic),
+            access: None,
         }
     }
 
@@ -628,6 +633,7 @@ impl<'a> RewriteContext<'a> {
             meta,
             observability: Some(observability),
             semantic: Some(semantic),
+            access: None,
         }
     }
 
@@ -636,6 +642,14 @@ impl<'a> RewriteContext<'a> {
         semantic: &'a dyn crate::semantic::SemanticProvider,
     ) -> Self {
         self.semantic = Some(semantic);
+        self
+    }
+
+    pub fn with_access_context(
+        mut self,
+        access: &'a crate::semantic::SemanticAccessContext,
+    ) -> Self {
+        self.access = Some(access);
         self
     }
 

@@ -443,3 +443,54 @@ fn binding_extension_table_join_resolves_column_join_metadata() {
         .expect_err("unknown join must fail closed");
     assert!(err.message.contains("unknown join `missing`"), "{err}");
 }
+
+#[test]
+fn resolved_relation_attaches_resource_policies() {
+    let mut snapshot = snapshot();
+    snapshot.policies.insert(
+        "p.read".into(),
+        PolicyDef {
+            id: "p.read".into(),
+            resource: "entity:sales.order".into(),
+            fields: vec!["entity:sales.order#order_no".into()],
+            actions: vec!["read".into()],
+            effect: PolicyEffect::Allow,
+            roles: vec!["reader".into()],
+            condition: Some(SemanticExpr(serde_json::json!({
+                "op": "eq",
+                "args": [
+                    { "op": "field", "ref": "entity:sales.order#id" },
+                    { "op": "literal", "value": "x" }
+                ]
+            }))),
+            extension_id: None,
+            provenance: Vec::new(),
+        },
+    );
+    snapshot.views.insert(
+        "sales.order.view".into(),
+        ViewDef {
+            id: "sales.order.view".into(),
+            label: None,
+            target: "entity:sales.order".into(),
+            select: Vec::new(),
+            exclude: Vec::new(),
+            fields: Vec::new(),
+            persistence: ViewPersistence::Inline,
+            extensible: Default::default(),
+            provenance: Vec::new(),
+        },
+    );
+    let resolved = snapshot
+        .resolve_relation("sales_order", Dialect::Pg)
+        .expect("resolve")
+        .expect("entity resolves");
+    assert_eq!(resolved.policies.len(), 1);
+    assert_eq!(resolved.policies[0].id, "p.read");
+    let view = snapshot
+        .resolve_relation("sales_order_view", Dialect::Pg)
+        .expect("resolve view")
+        .expect("view resolves");
+    assert_eq!(view.policies.len(), 1);
+    assert_eq!(view.policies[0].id, "p.read");
+}
