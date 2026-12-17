@@ -228,7 +228,8 @@ impl LocalObjectClient {
             if path.is_dir() {
                 self.read_dir(&path, out);
             } else if let Ok(relative) = path.strip_prefix(&self.root) {
-                out.push(relative.to_string_lossy().into_owned());
+                // 对象 key 一律用 `/` 分隔，避免 Windows 下返回 `\` 造成前缀匹配失败。
+                out.push(relative.to_string_lossy().replace('\\', "/"));
             }
         }
     }
