@@ -261,6 +261,35 @@ pub enum Output {
     Rows(RecordSet),
 }
 
+/// 流式结果输出口：wire 层/代理按行写出，`row` 可以阻塞（socket 写回压）。
+///
+/// 实现必须处理有界内存：生产方在 `row` 返回前不应继续缓冲下一行；
+/// 消费方通过阻塞/错误把背压传回上游（数据库、代理或内存运行时）。
+pub trait OutputSink {
+    /// 一条无结果集的命令输出（DDL/DML 等）。
+    fn command(&mut self, tag: &str, affected: u64) -> WireResult<()>;
+    /// 开始一个结果集；随后会有 0..N 次 `row`，最后 `end_rows`。
+    fn begin_rows(&mut self, columns: &[ColumnMeta]) -> WireResult<()>;
+    /// 输出一行；调用方可在此阻塞以施加背压。
+    fn row(&mut self, row: &[SqlValue]) -> WireResult<()>;
+    /// 结束当前结果集。
+    fn end_rows(&mut self) -> WireResult<()>;
+}
+
+/// 把一个完整 `Output` 推入 sink（默认流式实现用）。
+pub fn emit_output_to_sink(out: Output, sink: &mut dyn OutputSink) -> WireResult<()> {
+    match out {
+        Output::Command { tag, affected } => sink.command(&tag, affected),
+        Output::Rows(rs) => {
+            sink.begin_rows(&rs.columns)?;
+            for row in &rs.rows {
+                sink.row(row)?;
+            }
+            sink.end_rows()
+        }
+    }
+}
+
 /// 预编译语句元数据（`prepare` 返回；对齐 `dendro_core::engine::PrepareMeta`）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PrepareMeta {
@@ -414,6 +443,18 @@ pub trait WireSession: Send {
     /// 执行一条（可能含多语句的）SQL 字符串，返回输出序列。
     fn exec(&mut self, sql: &str) -> WireResult<Vec<Output>>;
 
+    /// 流式执行 SQL：边产生边推入 `sink`，返回产生的 Output 数量
+    /// （0 表示空语句）。默认实现基于 `exec` 物化后逐行推送；代理/客户端
+    /// 实现应覆盖它以逐行读取上游并传播背压。
+    fn exec_stream(&mut self, sql: &str, sink: &mut dyn OutputSink) -> WireResult<usize> {
+        let outputs = self.exec(sql)?;
+        let count = outputs.len();
+        for out in outputs {
+            emit_output_to_sink(out, sink)?;
+        }
+        Ok(count)
+    }
+
     /// 方言声明（**传输适配器唯一赋值点**，连接建立时一次）：
     /// pgwire=`Pg` / mywire=`MySql`（gate 仅处理 wire 方言）。
     /// 默认 no-op 供 mock。
@@ -432,6 +473,17 @@ pub trait WireSession: Send {
 
     /// 执行预编译。
     fn exec_prepared(&mut self, name: &str, params: &[SqlValue]) -> WireResult<Output>;
+
+    /// 流式执行预编译语句（默认物化后逐行推送；代理/客户端实现应流式转发）。
+    fn exec_prepared_stream(
+        &mut self,
+        name: &str,
+        params: &[SqlValue],
+        sink: &mut dyn OutputSink,
+    ) -> WireResult<()> {
+        let out = self.exec_prepared(name, params)?;
+        emit_output_to_sink(out, sink)
+    }
 
     /// 关闭预编译。
     fn close_prepared(&mut self, name: &str);
