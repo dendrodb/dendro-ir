@@ -562,48 +562,39 @@ fields:
   解析并验证；
 - 任何写映射都必须声明 key-preserving/可逆性；不可写字段尝试写入必须失败。
 
-示意（具体 Binding 语法以后续 binding 规范为准；这里只表达契约边界，所有 op 均为 IR，
-不是 raw SQL）：
+v1 Binding 形态（具体完整关系计划/写映射语法后续扩展；当前字段映射已实现，所有表达式
+仍是结构化 IR，不是 raw SQL）：
 
 ```yaml
 apiVersion: dendro.semantic/v1
 kind: Binding
-id: acme.esg.sales_order_eco_level
-target: extension:acme.esg#eco_level
+id: prod.pg.sales_order
+target: entity:sales.order
 scope:
   dialect: pg
   deployment: prod
-value:
-  op: project
-  source:
-    op: scan
-    relation: public.orders
-  columns:
-    eco_level:
-      op: function
-      name: std.json_get
-      args:
-        - { op: field, column: extmap }
-        - { op: literal, value: "eco_level" }
+relation: public.orders
+fields:
+  id: id
+  order_no: order_number
+  eco_level: extmap
 write:
-  # 可选；声明写回计划与 key 约束，缺失时字段不可写
+  # 可选；缺失时 binding 映射的可写字段激活失败（字段默认 writable=false）
   op: update
   relation: public.orders
   keys: [id]
-  columns:
-    extmap:
-      op: function
-      name: std.json_set
-      args:
-        - { op: field, column: extmap }
-        - { op: literal, value: "eco_level" }
-        - { op: field, ref: "extension:acme.esg#eco_level" }
 ```
 
+- `target` 是实体引用；扩展字段通过目标实体的 Binding 覆盖（扩展字段的字段 ID/name
+  也在 `fields` 中映射），不单独创建物理实体。
+- `fields` 的值可为物理列名，或 `{ column: <列> }` / `{ expr: <结构化 IR 对象> }`；
+  非 `derived` 字段必须在每个有效 Binding 中恰有一个值来源。
+- Binding 是唯一允许出现 `relation`/物理列名/写计划的位置；Entity/Extension 文本
+  不包含物理表名。
 - 对已有表默认不要求新增物理列；若部署把某字段绑定到真实列/扩展表/索引，由部署
   绑定与迁移负责，并记录变更，不改变 Entity/Field 逻辑身份。
-- 绑定表达式中的物理 relation/column 只作为 Binding 的输入；Entity/Extension 文本
-  不包含物理表名。
+- 绑定表达式中的物理 relation/column 只作为 Binding 的输入；表示式必须是
+  `dendro-ir` 结构化表达式（顶层带 `op`），不接受 raw SQL 字符串。
 
 ### 7.5 命名、冲突与版本生命周期
 
@@ -738,8 +729,9 @@ provider 或后续 binding 规范实现，但必须满足：
    同一 scope 内同一目标只能解析出恰好一个有效 binding，缺失/歧义 fail-closed；
 3. **输出契约**：projection 输出的字段集合/类型必须覆盖目标字段（base 或扩展）；
    不能输出未声明字段作为目标字段；
-4. **表达式 IR**：所有值/过滤/连接/写回表达式是 IR 计划，不允许 raw SQL 字符串；
-   方言专有属性必须 namespaced 且经能力表检查；
+完整计划/写映射表达式语法可作为后续扩展，但 v1 已实现字段级 `fields`
+（物理列或结构化 `expr`）与可选 `write` 计划字段；任何版本都必须是 IR 计划，不允许
+raw SQL 字符串；方言专有属性必须 namespaced 且经能力表检查；
 5. **写映射**：`writable: true` 字段必须有可验证写计划、主键/版本检查和 key 保持
    条件；否则只读；
 6. **不产生隐式 DDL**：binding 解析/查询不创建物理对象；

@@ -748,9 +748,14 @@ impl SemanticCatalogSnapshot {
                 entity.id.clone(),
                 true,
             )?;
-            if resolution.is_some() {
-                return Ok(resolution);
-            }
+            return match resolution {
+                Some(resolution) => Ok(Some(resolution)),
+                None => Err(MetaError::new(format!(
+                    "semantic entity `{}` has no binding for dialect {}",
+                    entity.id,
+                    dialect.name()
+                ))),
+            };
         }
 
         let mut view_matches: Vec<&ViewDef> = self
@@ -794,14 +799,36 @@ impl SemanticCatalogSnapshot {
                 view.id.clone(),
                 false,
             )?;
-            return Ok(resolution.map(|mut resolved| {
-                // View aliases: apply view field aliases/expose names as
-                // additional logical names where they map to target columns.
-                for item in &view.select {
-                    if let Some(alias) = &item.alias {
+            let Some(mut resolved) = resolution else {
+                return Err(MetaError::new(format!(
+                    "semantic view `{}` target entity `{}` has no binding for dialect {}",
+                    view.id,
+                    target_entity.id,
+                    dialect.name()
+                )));
+            };
+            // View aliases: apply view field aliases/expose names as
+            // additional logical names where they map to target columns.
+            for item in &view.select {
+                if let Some(alias) = &item.alias {
+                    if let Some(column) = resolved.columns.iter_mut().find(|col| {
+                        col.matches_name(item.path.rsplit('#').next().unwrap_or(&item.path))
+                            || col.field_id.eq_ignore_ascii_case(&item.path)
+                    }) {
+                        if !column.aliases.iter().any(|a| a == alias) {
+                            column.aliases.push(alias.clone());
+                        }
+                    }
+                }
+            }
+            for extension in self.extensions.values() {
+                if extension.target != view.view_ref() {
+                    continue;
+                }
+                for expose in &extension.expose {
+                    if let Some(alias) = &expose.alias {
                         if let Some(column) = resolved.columns.iter_mut().find(|col| {
-                            col.matches_name(item.path.rsplit('#').next().unwrap_or(&item.path))
-                                || col.field_id.eq_ignore_ascii_case(&item.path)
+                            expose.field.ends_with(&format!("#{}", col.field_id))
                         }) {
                             if !column.aliases.iter().any(|a| a == alias) {
                                 column.aliases.push(alias.clone());
@@ -809,24 +836,8 @@ impl SemanticCatalogSnapshot {
                         }
                     }
                 }
-                for extension in self.extensions.values() {
-                    if extension.target != view.view_ref() {
-                        continue;
-                    }
-                    for expose in &extension.expose {
-                        if let Some(alias) = &expose.alias {
-                            if let Some(column) = resolved.columns.iter_mut().find(|col| {
-                                expose.field.ends_with(&format!("#{}", col.field_id))
-                            }) {
-                                if !column.aliases.iter().any(|a| a == alias) {
-                                    column.aliases.push(alias.clone());
-                                }
-                            }
-                        }
-                    }
-                }
-                resolved
-            }));
+            }
+            return Ok(Some(resolved));
         }
         Ok(None)
     }

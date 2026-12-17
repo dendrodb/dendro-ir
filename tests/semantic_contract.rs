@@ -149,6 +149,13 @@ fn entity_resolves_after_physical_miss_and_exposes_binding_columns() {
     assert_eq!(eco.kind, ResolvedColumnKind::Extension);
     assert_eq!(eco.extension_id.as_deref(), Some("acme.esg"));
     assert_eq!(eco.physical_column.as_deref(), Some("extmap"));
+
+    // A known entity with no binding for the requested dialect fails closed
+    // rather than falling through to an unresolved physical name.
+    let err = snapshot
+        .resolve_relation("sales_order", Dialect::Mysql)
+        .expect_err("missing dialect binding must not resolve as physical");
+    assert!(err.message.contains("no binding for dialect mysql"), "{err}");
 }
 
 #[test]
