@@ -752,16 +752,27 @@ roles: [finance.reader]
 # condition: <IR 表达式，可选；行级过滤/字段级判定>
 ```
 
-规则摘要：
+规则摘要（v1 运行时 lowering 已实现）：
 
-- 字段级策略与行级策略均在当前快照求值；binder 必须让隐藏/拒绝字段对查询不可解析
-  或脱敏，不能先展开再依赖事后过滤；
-- 行级条件作为 IR 表达式下推到绑定计划/查询计划；执行层/方言层负责 lowering；
+- 当前 `SemanticAccessContext { roles, principal? }` 由 `RewriteContext.access` 注入
+  （`with_access_context`）；lowering 动作为 `read`；`actions` 为空或含 `read` 且
+  `roles` 为空或与 access roles 匹配的策略适用；
+- 字段级：`fields` 非空（或 fields 为空且无 condition）的适用策略控制字段可见性，
+  `deny` 永远优先于 `allow`；非敏感字段默认可读；`sensitive: true` 字段默认拒绝，
+  需匹配的 allow 字段策略授权；引用被拒绝字段（含 derived/表达式/别名间接引用）在
+  binder/lowering 阶段直接失败关闭并报告 policy id；受 policy 保护或含敏感字段的
+  semantic scan 禁止 wildcard projection，避免先展开再裁剪；
+- 行级：适用策略的 `condition` 作为结构化 IR 谓词下推——allow 生成 `WHERE cond`，
+  deny 生成 `WHERE NOT(cond)`，多个条件 AND 组合；注入 `std.filter` 位于扩展表 join
+  之上、用户 projection/filter 之下（替换 scan 使用保持 SSA dominance），condition
+  可引用 join/derived/JSON-path 字段且其内部引用不受字段可见性限制；
 - 扩展只能追加对自有字段的限制性策略（需 target 开启 `fieldPolicies`），不能创建
-  放宽 base 的策略；
-- 旧 `pinned` 快照中的权限记录不得用于绕过当前快照策略；
+  放宽 base 的策略；扩展内嵌 deny policy 在运行时参与字段拒绝与行过滤；
+- 旧 `pinned` 快照中的权限记录不得用于绕过当前快照策略（provider 只附加当前快照
+  的 Policy）；
 - 物理行级 RLS 仍由数据库元数据/执行层能力决定，语义层策略不等于自动物理 RLS；
-  若无法在下层执行，必须按既有安全边界降级或拒绝，不能假装已下推。
+  若无法在下层执行，必须按既有安全边界降级或拒绝，不能假装已下推；写入/DML 权限、
+  字段掩码/脱敏与数据库原生 RLS 车道矩阵属于后续阶段。
 
 ## 9. Binding 契约（物理落地边界）
 
@@ -879,7 +890,8 @@ breaking 时返回 `semantic_compat` 拒绝激活（候选快照仍可 `activate
 - 表达式集合扩展：join 后多列 collection 展开/交叉集合、复合类型多列/嵌套成员物理
   展开、复杂 JSON key 路径、扩展表 join 的多跳/聚合关系计划（当前已支持单层
   base↔joined 扩展表 left/inner join）；
-- 完整资源权限/行过滤与数据库原生 RLS/字段脱敏的 lowering 下推矩阵；
+- 写入/DML policy 执行、字段脱敏/掩码与数据库原生 RLS 的完整 lowering 矩阵（当前
+  SELECT read path 字段级拒绝/敏感字段 allow 与行条件 `std.filter` 下推已实现）；
 - breaking-change 的显式 upcast/migration 执行器（`build_migration_plan` 计划生成与
   诊断已实现，不执行 DDL/DML）；
 - `dendro-cli` 统一 DB 适配层（事务性 `sync`、diff、多 scope/tenant）与审计；
