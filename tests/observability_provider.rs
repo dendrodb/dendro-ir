@@ -44,6 +44,7 @@ fn in_memory_provider_exposes_runtime_observations_to_rewrite() {
         explain_estimates: true,
         explain_analyze: true,
         server_settings: true,
+        ..Default::default()
     });
     obs.set_setting("pg.search_path", "public");
     let relation = ObjectName::qualified("public", "orders");

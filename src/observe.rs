@@ -170,6 +170,10 @@ pub struct ObservabilityCapabilities {
     pub explain_estimates: bool,
     pub explain_analyze: bool,
     pub server_settings: bool,
+    pub sessions_activity: bool,
+    pub locks: bool,
+    pub server_status: bool,
+    pub statement_stats: bool,
 }
 
 /// Per-relation runtime observations (stats counters, not catalog definitions).
@@ -218,14 +222,48 @@ pub struct QueryObservation {
     /// Normalized SQL digest/fingerprint (never the raw SQL text).
     pub query_fingerprint: Option<String>,
     pub plan_hash: Option<u64>,
+    pub database: Option<String>,
+    pub user: Option<String>,
+    pub calls: Option<u64>,
     pub estimated_rows: Option<f64>,
     pub actual_rows: Option<u64>,
+    pub total_rows: Option<u64>,
     pub estimated_cost: Option<f64>,
     pub actual_elapsed_us: Option<u64>,
+    pub mean_elapsed_us: Option<u64>,
     pub actual_bytes: Option<u64>,
     pub profile: Option<ExecutionProfile>,
     pub feedback: Option<FeedbackObservation>,
     pub observed_at: Option<String>,
+    pub extra: BTreeMap<String, String>,
+}
+
+/// One live session/backend observation (PG `pg_stat_activity`, MySQL
+/// processlist/threads, SQLite/DuckDB session-local context).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SessionObservation {
+    pub session_id: String,
+    pub user: Option<String>,
+    pub database: Option<String>,
+    pub state: Option<String>,
+    pub query_fingerprint: Option<String>,
+    pub elapsed_ms: Option<f64>,
+    pub wait_event: Option<String>,
+    pub client_addr: Option<String>,
+    pub backend_type: Option<String>,
+    pub extra: BTreeMap<String, String>,
+}
+
+/// One lock/wait observation (PG `pg_locks`, MySQL `data_locks` etc.).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LockObservation {
+    pub lock_type: Option<String>,
+    pub database: Option<String>,
+    pub relation: Option<ObjectName>,
+    pub mode: Option<String>,
+    pub granted: Option<bool>,
+    pub holder: Option<String>,
+    pub waiter: Option<String>,
     pub extra: BTreeMap<String, String>,
 }
 
@@ -280,6 +318,31 @@ pub trait ObservabilityProvider: Send + Sync {
         None
     }
 
+    fn relations(&self) -> Vec<RelationObservation> {
+        Vec::new()
+    }
+
+    fn indexes(&self) -> Vec<IndexObservation> {
+        Vec::new()
+    }
+
+    fn query_observations(&self) -> Vec<QueryObservation> {
+        Vec::new()
+    }
+
+    fn sessions(&self) -> Vec<SessionObservation> {
+        Vec::new()
+    }
+
+    fn locks(&self) -> Vec<LockObservation> {
+        Vec::new()
+    }
+
+    /// Namespaced server status/counter snapshot (`pg.*`, `mysql.*`, ...).
+    fn server_status(&self) -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
+
     /// Whether stored/observed catalog statistics for `name` are stale given
     /// a current row count and relative threshold.
     fn stats_stale(&self, name: &ObjectName, current_rows: u64, threshold: f64) -> bool {
@@ -302,12 +365,16 @@ pub struct InMemoryObservability {
     epoch: u64,
     capabilities: ObservabilityCapabilities,
     settings: BTreeMap<String, String>,
+    server_status: BTreeMap<String, String>,
     relations: BTreeMap<String, RelationObservation>,
     indexes: BTreeMap<String, IndexObservation>,
     queries: BTreeMap<u64, QueryObservation>,
     fingerprints: BTreeMap<String, QueryObservation>,
+    query_list: Vec<QueryObservation>,
     profiles: BTreeMap<u64, ExecutionProfile>,
     feedback: FeedbackStore,
+    sessions: Vec<SessionObservation>,
+    locks: Vec<LockObservation>,
 }
 
 impl InMemoryObservability {
@@ -341,6 +408,33 @@ impl InMemoryObservability {
         self.bump_epoch();
     }
 
+    pub fn set_server_status(&mut self, key: impl Into<String>, value: impl Into<String>) {
+        let key = key.into();
+        let key = if key.contains('.') {
+            key
+        } else {
+            format!("default.{key}")
+        };
+        self.server_status.insert(key, value.into());
+        self.bump_epoch();
+    }
+
+    pub fn record_session(&mut self, observation: SessionObservation) {
+        self.sessions.push(observation);
+        self.bump_epoch();
+    }
+
+    pub fn record_lock(&mut self, observation: LockObservation) {
+        self.locks.push(observation);
+        self.bump_epoch();
+    }
+
+    pub fn clear_sessions_and_locks(&mut self) {
+        self.sessions.clear();
+        self.locks.clear();
+        self.bump_epoch();
+    }
+
     pub fn record_relation(&mut self, observation: RelationObservation) {
         let key = observation.relation.fold_key(true);
         self.relations.insert(key, observation);
@@ -361,8 +455,9 @@ impl InMemoryObservability {
             self.queries.insert(hash, observation.clone());
         }
         if let Some(fingerprint) = &observation.query_fingerprint {
-            self.fingerprints.insert(fingerprint.clone(), observation);
+            self.fingerprints.insert(fingerprint.clone(), observation.clone());
         }
+        self.query_list.push(observation);
         self.bump_epoch();
     }
 
@@ -415,6 +510,10 @@ impl ObservabilityProvider for InMemoryObservability {
         self.settings.clone()
     }
 
+    fn server_status(&self) -> BTreeMap<String, String> {
+        self.server_status.clone()
+    }
+
     fn query_observation(&self, plan_hash: u64) -> Option<QueryObservation> {
         self.queries.get(&plan_hash).cloned().or_else(|| {
             self.profiles.get(&plan_hash).map(|profile| QueryObservation {
@@ -451,6 +550,26 @@ impl ObservabilityProvider for InMemoryObservability {
 
     fn index(&self, relation: &ObjectName, index: &str) -> Option<IndexObservation> {
         self.indexes.get(&index_key(relation, index)).cloned()
+    }
+
+    fn relations(&self) -> Vec<RelationObservation> {
+        self.relations.values().cloned().collect()
+    }
+
+    fn indexes(&self) -> Vec<IndexObservation> {
+        self.indexes.values().cloned().collect()
+    }
+
+    fn query_observations(&self) -> Vec<QueryObservation> {
+        self.query_list.clone()
+    }
+
+    fn sessions(&self) -> Vec<SessionObservation> {
+        self.sessions.clone()
+    }
+
+    fn locks(&self) -> Vec<LockObservation> {
+        self.locks.clone()
     }
 }
 

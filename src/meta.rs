@@ -2030,6 +2030,355 @@ impl RelationMetadata {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Comprehensive catalog objects and namespaced extension attributes
+// ---------------------------------------------------------------------------
+
+/// Typed values for namespaced dialect extension attributes.  Core fields stay
+/// typed/normalized; every key in `dialect_attrs` MUST carry its dialect
+/// namespace prefix (`pg.*`, `mysql.*`, `sqlite.*`, `duckdb.*`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum MetaValue {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(String),
+    List(Vec<MetaValue>),
+    Map(BTreeMap<String, MetaValue>),
+}
+
+impl MetaValue {
+    pub fn as_text(&self) -> Option<&str> {
+        match self {
+            MetaValue::Text(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            MetaValue::Bool(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    pub fn as_i64(&self) -> Option<i64> {
+        match self {
+            MetaValue::Int(value) => Some(*value),
+            _ => None,
+        }
+    }
+}
+
+/// Build a namespace-prefixed dialect attribute key (`pg.reloptions`).  Keys
+/// already carrying a namespace prefix are preserved.
+pub fn namespaced_attr_key(namespace: &str, key: &str) -> String {
+    if key.contains('.') {
+        key.to_string()
+    } else {
+        format!("{}.{}", namespace, key)
+    }
+}
+
+/// Insert a dialect-owned attribute with an enforced namespace prefix.
+pub fn insert_dialect_attr(
+    attrs: &mut BTreeMap<String, MetaValue>,
+    namespace: &str,
+    key: &str,
+    value: MetaValue,
+) {
+    attrs.insert(namespaced_attr_key(namespace, key), value);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TypeObjectKind {
+    Base,
+    Composite,
+    Domain,
+    Enum,
+    Range,
+    Multirange,
+    Alias,
+    Other { raw: String },
+}
+
+impl Default for TypeObjectKind {
+    fn default() -> Self {
+        TypeObjectKind::Base
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SequenceMetadata {
+    #[serde(default)]
+    pub name: ObjectName,
+    #[serde(default = "default_sequence_sql_type")]
+    pub data_type: SqlType,
+    #[serde(default)]
+    pub raw_type: String,
+    #[serde(default)]
+    pub start: Option<i64>,
+    #[serde(default)]
+    pub increment: Option<i64>,
+    #[serde(default)]
+    pub min: Option<i64>,
+    #[serde(default)]
+    pub max: Option<i64>,
+    #[serde(default)]
+    pub cache: Option<i64>,
+    #[serde(default)]
+    pub cycle: bool,
+    #[serde(default)]
+    pub owned_by: Option<ObjectName>,
+    #[serde(default)]
+    pub comment: Option<String>,
+    #[serde(default)]
+    pub dialect_attrs: BTreeMap<String, MetaValue>,
+}
+
+fn default_sequence_sql_type() -> SqlType {
+    SqlType::Int {
+        bits: 64,
+        signed: true,
+    }
+}
+
+impl Default for SequenceMetadata {
+    fn default() -> Self {
+        Self {
+            name: ObjectName::default(),
+            data_type: default_sequence_sql_type(),
+            raw_type: String::new(),
+            start: None,
+            increment: None,
+            min: None,
+            max: None,
+            cache: None,
+            cycle: false,
+            owned_by: None,
+            comment: None,
+            dialect_attrs: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct TypeMetadata {
+    #[serde(default)]
+    pub name: ObjectName,
+    #[serde(default)]
+    pub kind: TypeObjectKind,
+    #[serde(default)]
+    pub raw_type: Option<String>,
+    #[serde(default)]
+    pub base_type: Option<SqlType>,
+    #[serde(default)]
+    pub enum_values: Vec<String>,
+    #[serde(default)]
+    pub domain_constraints: Vec<ConstraintMetadata>,
+    #[serde(default)]
+    pub comment: Option<String>,
+    #[serde(default)]
+    pub dialect_attrs: BTreeMap<String, MetaValue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RoutineKind {
+    Function,
+    Procedure,
+    Aggregate,
+    Window,
+    Macro,
+    Other { raw: String },
+}
+
+impl Default for RoutineKind {
+    fn default() -> Self {
+        RoutineKind::Function
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct RoutineMetadata {
+    #[serde(default)]
+    pub name: ObjectName,
+    #[serde(default)]
+    pub kind: RoutineKind,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub arguments: Option<String>,
+    #[serde(default)]
+    pub arg_types: Vec<String>,
+    #[serde(default)]
+    pub return_type: Option<String>,
+    #[serde(default)]
+    pub returns_set: bool,
+    #[serde(default)]
+    pub volatility: Option<String>,
+    #[serde(default)]
+    pub deterministic: Option<bool>,
+    #[serde(default)]
+    pub strict: Option<bool>,
+    #[serde(default)]
+    pub security_definer: Option<bool>,
+    #[serde(default)]
+    pub definition: Option<String>,
+    #[serde(default)]
+    pub comment: Option<String>,
+    #[serde(default)]
+    pub dialect_attrs: BTreeMap<String, MetaValue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExtensionMetadata {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub schema: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub relocatable: Option<bool>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub comment: Option<String>,
+    #[serde(default)]
+    pub dialect_attrs: BTreeMap<String, MetaValue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PolicyMetadata {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub relation: ObjectName,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub permissive: Option<bool>,
+    #[serde(default)]
+    pub roles: Vec<String>,
+    #[serde(default)]
+    pub using_expression: Option<String>,
+    #[serde(default)]
+    pub with_check_expression: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub dialect_attrs: BTreeMap<String, MetaValue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PartitionMetadata {
+    #[serde(default)]
+    pub parent: ObjectName,
+    #[serde(default)]
+    pub child: ObjectName,
+    #[serde(default)]
+    pub strategy: Option<String>,
+    #[serde(default)]
+    pub expression: Option<String>,
+    #[serde(default)]
+    pub bound: Option<String>,
+    #[serde(default)]
+    pub is_default: bool,
+    #[serde(default)]
+    pub position: Option<u32>,
+    #[serde(default)]
+    pub tablespace: Option<String>,
+    #[serde(default)]
+    pub dialect_attrs: BTreeMap<String, MetaValue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PrivilegeMetadata {
+    #[serde(default)]
+    pub grantor: Option<String>,
+    #[serde(default)]
+    pub grantee: Option<String>,
+    #[serde(default)]
+    pub object: ObjectName,
+    #[serde(default)]
+    pub object_kind: Option<String>,
+    #[serde(default)]
+    pub privilege: String,
+    #[serde(default)]
+    pub grantable: Option<bool>,
+    #[serde(default)]
+    pub dialect_attrs: BTreeMap<String, MetaValue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct TablespaceMetadata {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
+    #[serde(default)]
+    pub comment: Option<String>,
+    #[serde(default)]
+    pub dialect_attrs: BTreeMap<String, MetaValue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExtendedStatisticsMetadata {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub relation: ObjectName,
+    #[serde(default)]
+    pub kinds: Vec<String>,
+    #[serde(default)]
+    pub expressions: Vec<String>,
+    #[serde(default)]
+    pub definition: Option<String>,
+    #[serde(default)]
+    pub comment: Option<String>,
+    #[serde(default)]
+    pub dialect_attrs: BTreeMap<String, MetaValue>,
+}
+
+/// Generic catch-all for remaining dialect catalog objects (operators, casts,
+/// foreign wrappers/servers, publications/subscriptions, events, rules, etc.).
+/// `attributes` holds namespaced facts and preserves source columns not yet
+/// promoted to a common typed field.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct CatalogObjectMetadata {
+    /// Owning catalog namespace (`pg`, `mysql`, `sqlite`, `duckdb`).
+    #[serde(default)]
+    pub namespace: String,
+    /// Local object kind, e.g. `operator`, `cast`, `event`, `publication`.
+    pub kind: String,
+    #[serde(default)]
+    pub name: ObjectName,
+    #[serde(default)]
+    pub parent: Option<ObjectName>,
+    #[serde(default)]
+    pub definition: Option<String>,
+    #[serde(default)]
+    pub attributes: BTreeMap<String, MetaValue>,
+}
+
+impl CatalogObjectMetadata {
+    pub fn insert_attr(&mut self, key: &str, value: MetaValue) {
+        let namespace = self.namespace.clone();
+        insert_dialect_attr(&mut self.attributes, &namespace, key, value);
+    }
+}
+
 /// Complete metadata snapshot for a database/dialect.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MetadataSnapshot {
@@ -2038,6 +2387,28 @@ pub struct MetadataSnapshot {
     pub schemas: Vec<SchemaMeta>,
     #[serde(default)]
     pub relations: Vec<RelationMetadata>,
+    #[serde(default)]
+    pub sequences: Vec<SequenceMetadata>,
+    #[serde(default)]
+    pub types: Vec<TypeMetadata>,
+    #[serde(default)]
+    pub routines: Vec<RoutineMetadata>,
+    #[serde(default)]
+    pub extensions: Vec<ExtensionMetadata>,
+    #[serde(default)]
+    pub policies: Vec<PolicyMetadata>,
+    #[serde(default)]
+    pub partitions: Vec<PartitionMetadata>,
+    #[serde(default)]
+    pub privileges: Vec<PrivilegeMetadata>,
+    #[serde(default)]
+    pub tablespaces: Vec<TablespaceMetadata>,
+    #[serde(default)]
+    pub extended_statistics: Vec<ExtendedStatisticsMetadata>,
+    #[serde(default)]
+    pub catalog_objects: Vec<CatalogObjectMetadata>,
+    #[serde(default)]
+    pub dialect_attributes: Vec<CatalogObjectMetadata>,
     #[serde(default)]
     pub sources: Vec<String>,
 }
@@ -2048,6 +2419,17 @@ impl MetadataSnapshot {
             dialect,
             schemas: Vec::new(),
             relations: Vec::new(),
+            sequences: Vec::new(),
+            types: Vec::new(),
+            routines: Vec::new(),
+            extensions: Vec::new(),
+            policies: Vec::new(),
+            partitions: Vec::new(),
+            privileges: Vec::new(),
+            tablespaces: Vec::new(),
+            extended_statistics: Vec::new(),
+            catalog_objects: Vec::new(),
+            dialect_attributes: Vec::new(),
             sources: Vec::new(),
         }
     }
@@ -2132,6 +2514,17 @@ impl InMemoryMetadataCatalog {
             dialect: self.dialect,
             schemas: self.schemas.clone(),
             relations: self.relations.iter().map(|r| (**r).clone()).collect(),
+            sequences: Vec::new(),
+            types: Vec::new(),
+            routines: Vec::new(),
+            extensions: Vec::new(),
+            policies: Vec::new(),
+            partitions: Vec::new(),
+            privileges: Vec::new(),
+            tablespaces: Vec::new(),
+            extended_statistics: Vec::new(),
+            catalog_objects: Vec::new(),
+            dialect_attributes: Vec::new(),
             sources: self
                 .relations
                 .iter()
@@ -2655,6 +3048,17 @@ mod tests {
                 sources: vec!["introspect:pg".into()],
                 options: BTreeMap::new(),
             }],
+            sequences: Vec::new(),
+            types: Vec::new(),
+            routines: Vec::new(),
+            extensions: Vec::new(),
+            policies: Vec::new(),
+            partitions: Vec::new(),
+            privileges: Vec::new(),
+            tablespaces: Vec::new(),
+            extended_statistics: Vec::new(),
+            catalog_objects: Vec::new(),
+            dialect_attributes: Vec::new(),
             sources: Vec::new(),
         };
         let encoded = serde_json::to_string(&snapshot).unwrap();
