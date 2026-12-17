@@ -1065,6 +1065,14 @@ pub struct MysqlRelationAttrs {
     pub created_at: Option<String>,
     #[serde(default)]
     pub updated_at: Option<String>,
+    #[serde(default)]
+    pub view_check_option: Option<String>,
+    #[serde(default)]
+    pub view_is_updatable: Option<String>,
+    #[serde(default)]
+    pub view_definer: Option<String>,
+    #[serde(default)]
+    pub view_security_type: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
