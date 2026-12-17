@@ -18,6 +18,8 @@ enum Status {
 #[derive(Clone, Copy, Debug)]
 struct Stage {
     id: &'static str,
+    // 清单状态供人读，与 docs/DESIGN-h46-h51.md 同步维护。
+    #[allow(dead_code)]
     status: Status,
     code: &'static [&'static str],
     tests: &'static [&'static str],
