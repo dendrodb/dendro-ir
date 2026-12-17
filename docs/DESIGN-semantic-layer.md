@@ -638,6 +638,10 @@ write:
   `MetadataSnapshot` 和 Binding 链接为准。
 - 只有物理已强制/已验证的索引才能用于 DISTINCT/JOIN 消除等正确性改写；逻辑
   `unique: true` hint 只可用于代价优化提示，不能改变结果正确性。
+- `resolve_index_hints(snapshot, dialect, MetadataSnapshot)` 将 hint 字段经 binding 映射
+  为物理列并匹配物理索引，返回 `IndexHintProvenance`（含匹配索引 origin/definition/
+  relation sources/valid/ready 等物理 provenance）；`physical_unique_enforced` 仅在
+  valid+ready 非 partial 物理唯一索引精确覆盖时成立，逻辑 unique 永不冒充强制约束。
 - 扩展字段统计/观测与 base 字段一样来自当前快照/观测 provider；模型声明与运行时事实
   必须可区分。
 
@@ -845,7 +849,8 @@ breaking 时返回 `semantic_compat` 拒绝激活（候选快照仍可 `activate
 - 表达式集合扩展：View `count/collection` 聚合展开、复合类型/字段组构造、复杂 JSON
   key 路径、扩展表 join 的通用关系计划 lowering；
 - 完整资源权限/行过滤与数据库原生 RLS/字段脱敏的 lowering 下推矩阵；
-- breaking-change 的迁移/upcast 计划生成与执行（兼容性诊断与激活拦截已实现）；
+- breaking-change 的显式 upcast/migration 执行器（`build_migration_plan` 计划生成与
+  诊断已实现，不执行 DDL/DML）；
 - `dendro-cli` 统一 DB 适配层（事务性 `sync`、diff、多 scope/tenant）与审计；
 - 语义 View/字段的独立显式物化/导出投影与数据迁移工具；
 - OQL/BO API 展开、draft、状态机、事务/级联删除策略（由 Aggregate 运行时规范另行定义）。
