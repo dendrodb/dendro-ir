@@ -500,7 +500,7 @@ pub enum ResolvedColumnKind {
 }
 
 /// One resolved field column exposed to the query binder.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResolvedSemanticColumn {
     pub field_id: String,
     pub logical_name: String,
@@ -508,6 +508,11 @@ pub struct ResolvedSemanticColumn {
     pub aliases: Vec<String>,
     #[serde(default)]
     pub physical_column: Option<String>,
+    /// Structured expression for derived fields or Binding `expr` mappings.
+    #[serde(default)]
+    pub expr: Option<SemanticExpr>,
+    #[serde(default)]
+    pub type_name: String,
     pub kind: ResolvedColumnKind,
     #[serde(default)]
     pub writable: bool,
@@ -526,7 +531,7 @@ impl ResolvedSemanticColumn {
 }
 
 /// Result of resolving a logical relation name through the semantic layer.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResolvedSemanticRelation {
     pub snapshot_id: String,
     pub object_id: String,
@@ -672,6 +677,11 @@ impl SemanticCatalogSnapshot {
                     .map(|(_, value)| value)
             });
             let physical_column = binding_field.and_then(|bf| bf.physical_column()).map(str::to_string);
+            let expr = if field.derived.is_some() {
+                field.derived.clone()
+            } else {
+                binding_field.and_then(|bf| bf.expr.clone())
+            };
             let column_kind = if field.derived.is_some() {
                 ResolvedColumnKind::Derived
             } else {
@@ -680,7 +690,7 @@ impl SemanticCatalogSnapshot {
             if !all_columns
                 && column_kind != ResolvedColumnKind::Derived
                 && physical_column.is_none()
-                && binding_field.and_then(|bf| bf.expr.as_ref()).is_none()
+                && expr.is_none()
             {
                 // Missing value source: leave it out for view projection
                 // resolution; declarations should have failed validation earlier.
@@ -691,6 +701,8 @@ impl SemanticCatalogSnapshot {
                 logical_name: field.exposed_name().to_string(),
                 aliases: field.aliases.clone(),
                 physical_column,
+                expr,
+                type_name: field.type_name.clone(),
                 kind: column_kind,
                 writable: field.writable,
                 sensitive: field.sensitive,
@@ -835,6 +847,56 @@ impl SemanticCatalogSnapshot {
                             }
                         }
                     }
+                }
+            }
+            // View-owned derived fields are queryable without a physical
+            // column; carry their expression for lowering.
+            for field in &view.fields {
+                if resolved
+                    .columns
+                    .iter()
+                    .any(|column| column.field_id.eq_ignore_ascii_case(&field.id))
+                {
+                    continue;
+                }
+                resolved.columns.push(ResolvedSemanticColumn {
+                    field_id: field.id.clone(),
+                    logical_name: field.exposed_name().to_string(),
+                    aliases: field.aliases.clone(),
+                    physical_column: None,
+                    expr: field.derived.clone(),
+                    type_name: field.type_name.clone(),
+                    kind: ResolvedColumnKind::View,
+                    writable: field.writable,
+                    sensitive: field.sensitive,
+                    extension_id: field.extension_id.clone(),
+                });
+            }
+            // Extension fields targeting a view are derived view fields too.
+            for extension in self.extensions.values() {
+                if extension.target != view.view_ref() {
+                    continue;
+                }
+                for field in &extension.fields {
+                    if resolved
+                        .columns
+                        .iter()
+                        .any(|column| column.field_id.eq_ignore_ascii_case(&field.id))
+                    {
+                        continue;
+                    }
+                    resolved.columns.push(ResolvedSemanticColumn {
+                        field_id: field.id.clone(),
+                        logical_name: field.exposed_name().to_string(),
+                        aliases: field.aliases.clone(),
+                        physical_column: None,
+                        expr: field.derived.clone(),
+                        type_name: field.type_name.clone(),
+                        kind: ResolvedColumnKind::View,
+                        writable: field.writable,
+                        sensitive: field.sensitive,
+                        extension_id: field.extension_id.clone(),
+                    });
                 }
             }
             return Ok(Some(resolved));

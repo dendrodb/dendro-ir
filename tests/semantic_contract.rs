@@ -44,7 +44,17 @@ fn snapshot() -> SemanticCatalogSnapshot {
                 fields: vec!["id".into()],
                 primary: true,
             }],
-            fields: vec![field("id", "uuid"), field("order_no", "string(32)")],
+            fields: vec![
+                field("id", "uuid"),
+                field("order_no", "string(32)"),
+                SemanticFieldDef {
+                    derived: Some(SemanticExpr(serde_json::json!({
+                        "op": "upper",
+                        "args": [{ "op": "field", "ref": "entity:sales.order#order_no" }]
+                    }))),
+                    ..field("display_no", "string(32)")
+                },
+            ],
             provenance: Vec::new(),
         },
     );
@@ -149,6 +159,18 @@ fn entity_resolves_after_physical_miss_and_exposes_binding_columns() {
     assert_eq!(eco.kind, ResolvedColumnKind::Extension);
     assert_eq!(eco.extension_id.as_deref(), Some("acme.esg"));
     assert_eq!(eco.physical_column.as_deref(), Some("extmap"));
+
+    let derived = resolved.column("display_no").expect("derived field");
+    assert_eq!(derived.kind, ResolvedColumnKind::Derived);
+    assert_eq!(derived.type_name, "string(32)");
+    assert_eq!(
+        derived
+            .expr
+            .as_ref()
+            .and_then(|expr| expr.value().get("op"))
+            .and_then(|op| op.as_str()),
+        Some("upper")
+    );
 
     // A known entity with no binding for the requested dialect fails closed
     // rather than falling through to an unresolved physical name.
