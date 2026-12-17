@@ -1,0 +1,373 @@
+-- allium: 3
+-- metadata.allium
+--
+-- Scope: unified catalog metadata contract (dendro_ir::meta) and its
+-- dialect-owned extensions.  Core fields are aligned across PG/MySQL/SQLite/
+-- DuckDB; dialect-specific features MUST carry a namespace prefix:
+--   pg.<feature> | mysql.<feature> | sqlite.<feature> | duckdb.<feature>
+--
+-- Source alignment (PG):
+--   Source symbols: pg_class.reloptions, pg_attribute.attcompression,
+--     pg_index.indisclustered, pg_constraint.convalidated.
+--   src/include/catalog/pg_class.h       (reloptions, relreplident, relispartition,
+--     relrowsecurity, relforcerowsecurity, relispopulated, relhasindex, relisshared,
+--     relhastriggers, relhassubclass, relallvisible, relnatts, relchecks)
+--   src/include/catalog/pg_attribute.h   (attgenerated, attidentity, attstorage,
+--     attcompression, attstattarget, attndims, attbyval, attalign, attlen, atttypmod,
+--     atthasmissing, attislocal, attinhcount, attoptions, attfdwoptions)
+--   src/include/catalog/pg_index.h       (indimmediate, indisexclusion, indisclustered,
+--     indisreplident, indislive, indcheckxmin, indnkeyatts, indoption)
+--   src/include/catalog/pg_constraint.h  (contype, condeferrable, condeferred,
+--     convalidated, connoinherit, conislocal, coninhcount, confmatchtype)
+--   src/include/catalog/pg_statistic.h   (stadistinct, most_common_vals/freqs,
+--     histogram_bounds)
+--
+-- Source alignment (MySQL information_schema):
+--   TABLES (ENGINE, ROW_FORMAT, AUTO_INCREMENT, VERSION, CHECKSUM, CREATE_OPTIONS,
+--     TABLE_COLLATION, DATA_FREE, MAX_DATA_LENGTH, MAX_INDEX_LENGTH, CHECK_TIME)
+--   VIEWS (CHECK_OPTION, IS_UPDATABLE, DEFINER, SECURITY_TYPE)
+--   COLUMNS (DATA_TYPE, COLUMN_KEY, EXTRA, NUMERIC_PRECISION/SCALE,
+--     CHARACTER_MAXIMUM_LENGTH, CHARACTER_OCTET_LENGTH, DATETIME_PRECISION, PRIVILEGES)
+--   STATISTICS (IS_VISIBLE, CARDINALITY, NULLABLE, PACKED, EXPRESSION)
+--   TABLE_CONSTRAINTS (ENFORCED), TRIGGERS (ACTION_ORDER, ACTION_ORIENTATION,
+--     ACTION_CONDITION, ACTION_REFERENCE_*), COLUMN_STATISTICS (HISTOGRAM)
+
+value Dialect { kind: pg | mysql | sqlite | duckdb }
+
+value MetadataDialect { kind: pg | mysql | sqlite | duckdb | other }
+
+value RelationKind {
+    kind: table | partitioned_table | view | materialized_view | foreign_table |
+        virtual_table | temporary_table | other
+}
+
+value Nullable { kind: yes | no | unknown }
+
+value SortOrder { kind: asc | desc | default }
+
+value NullsOrder { kind: first | last | default }
+
+value IndexMethod {
+    kind: btree | hash | fulltext | vector | gin | gist | brin | spatial | bitmap | other
+}
+
+value ReferentialAction { kind: no_action | restrict | cascade | set_null | set_default }
+
+value ConstraintKind {
+    kind: primary_key | unique | foreign_key | check | not_null | exclusion | other
+}
+
+value IdentityGeneration { kind: always | by_default }
+
+entity ObjectName {
+    catalog: String?
+    schema: String?
+    name: String
+}
+
+entity SchemaMeta {
+    catalog: String?
+    name: String
+    owner: String?
+    default_charset: String?
+    default_collation: String?
+    comment: String?
+    is_system: Boolean
+    dialect_namespace: MetadataDialect?
+}
+
+entity RelationMeta {
+    name: ObjectName
+    kind: RelationKind
+    owner: String?
+    comment: String?
+    view_definition: String?
+    row_count_estimate: Integer?
+    page_count: Integer?
+    size_bytes: Integer?
+    avg_row_length: Integer?
+    tablespace: String?
+    persistence: String?
+    dialect_namespace: MetadataDialect?
+}
+
+entity IdentitySpec {
+    generation: IdentityGeneration
+    start: Integer?
+    increment: Integer?
+    min: Integer?
+    max: Integer?
+    cycle: Boolean
+}
+
+entity ColumnMetadata {
+    name: String
+    ordinal: Integer
+    raw_type: String
+    nullable: Nullable
+    default: String?
+    generated: Boolean
+    generation_expression: String?
+    identity: IdentitySpec?
+    auto_increment: Boolean
+    collation: String?
+    charset: String?
+    comment: String?
+    hidden: Boolean
+    primary_key: Boolean
+    dialect_namespace: MetadataDialect?
+}
+
+entity IndexColumnMetadata {
+    ordinal: Integer
+    column: String?
+    expression: String?
+    order: SortOrder
+    nulls: NullsOrder
+    collation: String?
+    opclass: String?
+    prefix_length: Integer?
+    included: Boolean
+}
+
+entity IndexMetadata {
+    name: String
+    relation: ObjectName
+    method: IndexMethod
+    unique: Boolean
+    primary: Boolean
+    columns: List<IndexColumnMetadata>
+    include_columns: List<String>
+    predicate: String?
+    tablespace: String?
+    comment: String?
+    valid: Boolean
+    ready: Boolean
+    origin: String?
+    definition: String?
+    dialect_namespace: MetadataDialect?
+}
+
+entity ForeignKeyMetadata {
+    name: String?
+    columns: List<String>
+    referenced_relation: ObjectName
+    referenced_columns: List<String>
+    on_update: ReferentialAction
+    on_delete: ReferentialAction
+    match_type: String?
+    deferrable: Boolean
+    initially_deferred: Boolean
+}
+
+entity ConstraintMetadata {
+    name: String?
+    kind: ConstraintKind
+    columns: List<String>
+    referenced: ForeignKeyMetadata?
+    expression: String?
+    deferrable: Boolean
+    initially_deferred: Boolean
+    enforced: Boolean?
+    validated: Boolean?
+    comment: String?
+    dialect_namespace: MetadataDialect?
+}
+
+entity TriggerMetadata {
+    name: String
+    relation: ObjectName
+    timing: String?
+    events: List<String>
+    definition: String
+    enabled: Boolean?
+    comment: String?
+    dialect_namespace: MetadataDialect?
+}
+
+entity ColumnStatistics {
+    null_fraction: String?
+    distinct_count: Integer?
+    average_width: Integer?
+    min_value: String?
+    max_value: String?
+    correlation: String?
+    dialect_namespace: MetadataDialect?
+}
+
+entity RelationStatistics {
+    row_count: Integer?
+    page_count: Integer?
+    avg_row_length: Integer?
+    total_bytes: Integer?
+    last_analyzed: String?
+    columns: List<ColumnStatistics>
+    dialect_namespace: MetadataDialect?
+}
+
+entity RelationMetadata {
+    relation: RelationMeta
+    columns: List<ColumnMetadata>
+    constraints: List<ConstraintMetadata>
+    indexes: List<IndexMetadata>
+    triggers: List<TriggerMetadata>
+    statistics: RelationStatistics?
+}
+
+entity MetadataSnapshot {
+    dialect: Dialect
+    schemas: List<SchemaMeta>
+    relations: List<RelationMetadata>
+    sources: List<String>
+}
+
+-- Dialect-owned feature registry: every dialect-specific attribute is named
+-- with its namespace prefix.  `source_symbol` records the upstream catalog
+-- symbol so alignment can be audited against PG/MySQL source.
+entity DialectFeature {
+    namespace: Dialect
+    qualified_name: String
+    source_symbol: String
+}
+
+entity MetadataContract {
+    snapshots: List<MetadataSnapshot>
+    features: List<DialectFeature>
+}
+
+rule ContractHasSnapshots {
+    when: contract: MetadataContract.created
+    ensures: contract.snapshots.count >= 0
+}
+
+rule FeatureHasNamespacePrefix {
+    when: feature: DialectFeature.created
+    ensures: feature.qualified_name in {
+        "pg.reloptions", "pg.replica_identity", "pg.is_partition",
+        "pg.row_security_enabled", "pg.force_row_security", "pg.is_populated",
+        "pg.has_index", "pg.is_shared", "pg.has_triggers", "pg.has_subclass",
+        "pg.all_visible", "pg.natts", "pg.checks",
+        "pg.attgenerated_code", "pg.attidentity_code", "pg.attstorage",
+        "pg.attcompression", "pg.attstattarget", "pg.attndims", "pg.attbyval",
+        "pg.attalign", "pg.attlen", "pg.atttypmod", "pg.atthasmissing",
+        "pg.attislocal", "pg.attinhcount", "pg.attoptions", "pg.attfdwoptions",
+        "pg.key_count", "pg.is_clustered", "pg.is_replident", "pg.is_immediate",
+        "pg.is_exclusion", "pg.is_live", "pg.check_xmin",
+        "pg.constraint_definition", "pg.match_type", "pg.no_inherit",
+        "pg.is_local", "pg.inh_count", "pg.trigger_enabled_code",
+        "pg.last_autoanalyze", "pg.n_distinct_raw", "pg.most_common_vals",
+        "pg.most_common_freqs", "pg.histogram_bounds",
+        "mysql.engine", "mysql.row_format", "mysql.auto_increment",
+        "mysql.version", "mysql.checksum", "mysql.create_options",
+        "mysql.table_collation", "mysql.data_free", "mysql.max_data_length",
+        "mysql.max_index_length", "mysql.check_time", "mysql.created_at",
+        "mysql.updated_at", "mysql.view_check_option", "mysql.view_is_updatable",
+        "mysql.view_definer", "mysql.view_security_type", "mysql.data_type",
+        "mysql.column_key", "mysql.extra", "mysql.numeric_precision",
+        "mysql.numeric_scale", "mysql.character_max_length",
+        "mysql.character_octet_length", "mysql.datetime_precision",
+        "mysql.privileges", "mysql.is_visible", "mysql.cardinality",
+        "mysql.nullable", "mysql.packed", "mysql.constraint_enforced_raw",
+        "mysql.trigger_orientation", "mysql.trigger_action_order",
+        "mysql.trigger_action_condition", "mysql.trigger_action_reference_old_table",
+        "mysql.trigger_action_reference_new_table",
+        "mysql.trigger_action_reference_old_row",
+        "mysql.trigger_action_reference_new_row", "mysql.trigger_created",
+        "mysql.trigger_sql_mode", "mysql.trigger_definer",
+        "mysql.trigger_character_set_client", "mysql.trigger_collation_connection",
+        "mysql.trigger_database_collation", "mysql.histogram_json",
+        "mysql.data_length", "mysql.index_length",
+        "sqlite.file", "sqlite.sql", "sqlite.without_rowid", "sqlite.strict",
+        "sqlite.hidden_code", "sqlite.pk_position", "sqlite.seq", "sqlite.partial",
+        "sqlite.pragma_id", "sqlite.sqlite_stat1",
+        "duckdb.sql", "duckdb.internal", "duckdb.constraint_index",
+        "duckdb.constraint_text", "duckdb.database_oid", "duckdb.schema_oid",
+        "duckdb.table_oid", "duckdb.index_oid", "duckdb.estimated_size"
+    }
+}
+
+rule PgFeaturesUsePgPrefix {
+    when: feature: DialectFeature.created
+    requires: feature.namespace = pg
+    ensures: feature.qualified_name in {
+        "pg.reloptions", "pg.replica_identity", "pg.is_partition",
+        "pg.row_security_enabled", "pg.force_row_security", "pg.is_populated",
+        "pg.has_index", "pg.is_shared", "pg.has_triggers", "pg.has_subclass",
+        "pg.all_visible", "pg.natts", "pg.checks",
+        "pg.attgenerated_code", "pg.attidentity_code", "pg.attstorage",
+        "pg.attcompression", "pg.attstattarget", "pg.attndims", "pg.attbyval",
+        "pg.attalign", "pg.attlen", "pg.atttypmod", "pg.atthasmissing",
+        "pg.attislocal", "pg.attinhcount", "pg.attoptions", "pg.attfdwoptions",
+        "pg.key_count", "pg.is_clustered", "pg.is_replident", "pg.is_immediate",
+        "pg.is_exclusion", "pg.is_live", "pg.check_xmin",
+        "pg.constraint_definition", "pg.match_type", "pg.no_inherit",
+        "pg.is_local", "pg.inh_count", "pg.trigger_enabled_code",
+        "pg.last_autoanalyze", "pg.n_distinct_raw", "pg.most_common_vals",
+        "pg.most_common_freqs", "pg.histogram_bounds"
+    }
+}
+
+rule MysqlFeaturesUseMysqlPrefix {
+    when: feature: DialectFeature.created
+    requires: feature.namespace = mysql
+    ensures: feature.qualified_name in {
+        "mysql.engine", "mysql.row_format", "mysql.auto_increment",
+        "mysql.version", "mysql.checksum", "mysql.create_options",
+        "mysql.table_collation", "mysql.data_free", "mysql.max_data_length",
+        "mysql.max_index_length", "mysql.check_time", "mysql.created_at",
+        "mysql.updated_at", "mysql.view_check_option", "mysql.view_is_updatable",
+        "mysql.view_definer", "mysql.view_security_type", "mysql.data_type",
+        "mysql.column_key", "mysql.extra", "mysql.numeric_precision",
+        "mysql.numeric_scale", "mysql.character_max_length",
+        "mysql.character_octet_length", "mysql.datetime_precision",
+        "mysql.privileges", "mysql.is_visible", "mysql.cardinality",
+        "mysql.nullable", "mysql.packed", "mysql.constraint_enforced_raw",
+        "mysql.trigger_orientation", "mysql.trigger_action_order",
+        "mysql.trigger_action_condition",
+        "mysql.trigger_action_reference_old_table",
+        "mysql.trigger_action_reference_new_table",
+        "mysql.trigger_action_reference_old_row",
+        "mysql.trigger_action_reference_new_row", "mysql.trigger_created",
+        "mysql.trigger_sql_mode", "mysql.trigger_definer",
+        "mysql.trigger_character_set_client",
+        "mysql.trigger_collation_connection",
+        "mysql.trigger_database_collation", "mysql.histogram_json",
+        "mysql.data_length", "mysql.index_length"
+    }
+}
+
+rule SqliteFeaturesUseSqlitePrefix {
+    when: feature: DialectFeature.created
+    requires: feature.namespace = sqlite
+    ensures: feature.qualified_name in {
+        "sqlite.file", "sqlite.sql", "sqlite.without_rowid", "sqlite.strict",
+        "sqlite.hidden_code", "sqlite.pk_position", "sqlite.seq",
+        "sqlite.partial", "sqlite.pragma_id", "sqlite.sqlite_stat1"
+    }
+}
+
+rule DuckdbFeaturesUseDuckdbPrefix {
+    when: feature: DialectFeature.created
+    requires: feature.namespace = duckdb
+    ensures: feature.qualified_name in {
+        "duckdb.sql", "duckdb.internal", "duckdb.constraint_index",
+        "duckdb.constraint_text", "duckdb.database_oid", "duckdb.schema_oid",
+        "duckdb.table_oid", "duckdb.index_oid", "duckdb.estimated_size"
+    }
+}
+
+rule FeatureRecordsSourceSymbol {
+    when: feature: DialectFeature.created
+    ensures: feature.source_symbol != ""
+}
+
+invariant SnapshotHasRelations {
+    for snapshot in MetadataContract.snapshots:
+        snapshot.relations.count >= 0
+}
+
+invariant DialectNamespaceIsExplicit {
+    for snapshot in MetadataContract.snapshots:
+        snapshot.dialect = pg or snapshot.dialect = mysql or
+            snapshot.dialect = sqlite or snapshot.dialect = duckdb
+}

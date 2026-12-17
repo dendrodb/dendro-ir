@@ -1,0 +1,242 @@
+-- allium: 3
+-- observability.allium
+--
+-- Scope: runtime observability contract consumed by SQL rewrite/adaptive
+-- optimization (dendro_ir::observe).  Catalog definitions stay in
+-- spec/metadata.allium; this contract carries what actually happened at
+-- execution time, plus backend capabilities/settings.
+--
+-- Dialect-owned observability features/settings MUST carry a namespace prefix:
+--   pg.<feature> | mysql.<feature> | sqlite.<feature> | duckdb.<feature>
+--
+-- Source alignment (PG):
+--   pg_stat_user_tables: seq_scan, seq_tup_read, idx_scan, idx_tup_fetch,
+--     n_tup_ins, n_tup_upd, n_tup_del, n_tup_hot_upd, n_live_tup, n_dead_tup,
+--     last_vacuum, last_autovacuum, last_analyze, last_autoanalyze,
+--     vacuum_count, autovacuum_count, analyze_count, autoanalyze_count
+--   pg_stat_user_indexes: idx_scan, idx_tup_read, idx_tup_fetch
+--   pg_stat_statements / EXPLAIN (ANALYZE): calls, rows/actual rows,
+--     total_exec_time, shared_blks_*; EXPLAIN estimates
+-- Source alignment (MySQL):
+--   performance_schema.table_io_waits_summary_by_table
+--   performance_schema.table_io_waits_summary_by_index_usage
+--   information_schema.COLUMN_STATISTICS.HISTOGRAM
+--   EXPLAIN / EXPLAIN ANALYZE estimates and actual timings
+
+value Dialect { kind: pg | mysql | sqlite | duckdb }
+
+entity OperatorStats {
+    fragment: Integer
+    operator: Integer
+    rows: Integer
+    elapsed_us: Integer
+    bytes: Integer
+}
+
+entity ExecutionProfile {
+    operators: List<OperatorStats>
+    plan_hash: Integer?
+    trace_id: String?
+}
+
+entity FeedbackKey {
+    plan_hash: Integer
+    operator: Integer
+}
+
+entity FeedbackObservation {
+    key: FeedbackKey
+    ratio: String
+    samples: Integer
+}
+
+entity StatsFreshness {
+    collected_rows: Integer
+    current_rows: Integer
+    threshold: String
+}
+
+entity ObservabilityCapabilities {
+    server_version: String?
+    execution_profiles: Boolean
+    query_feedback: Boolean
+    runtime_relation_stats: Boolean
+    runtime_index_stats: Boolean
+    explain_estimates: Boolean
+    explain_analyze: Boolean
+    server_settings: Boolean
+}
+
+entity RelationObservation {
+    relation_name: String
+    estimated_rows: Integer?
+    live_rows: Integer?
+    dead_rows: Integer?
+    inserts: Integer?
+    updates: Integer?
+    deletes: Integer?
+    sequential_scans: Integer?
+    sequential_tuples_read: Integer?
+    index_scans: Integer?
+    index_tuples_fetched: Integer?
+    hot_updates: Integer?
+    last_analyzed: String?
+    last_autoanalyzed: String?
+    last_vacuum: String?
+    last_autovacuum: String?
+    stats_reset: String?
+    stats_freshness: StatsFreshness?
+}
+
+entity IndexObservation {
+    relation_name: String
+    index: String
+    scans: Integer?
+    tuples_read: Integer?
+    tuples_fetched: Integer?
+    entries: Integer?
+    size_bytes: Integer?
+    last_used: String?
+}
+
+entity QueryObservation {
+    query_fingerprint: String?
+    plan_hash: Integer?
+    estimated_rows: String?
+    actual_rows: Integer?
+    estimated_cost: String?
+    actual_elapsed_us: Integer?
+    actual_bytes: Integer?
+    profile: ExecutionProfile?
+    feedback: FeedbackObservation?
+    observed_at: String?
+}
+
+entity RewriteContext {
+    catalog_epoch: Integer
+    observability_epoch: Integer?
+}
+
+-- Dialect-owned runtime features / settings, always namespace-prefixed.
+entity ObservabilityFeature {
+    namespace: Dialect
+    qualified_name: String
+    source_symbol: String
+}
+
+entity ObservabilitySetting {
+    namespace: Dialect
+    qualified_key: String
+    value: String
+}
+
+entity ObservabilityContract {
+    capabilities: List<ObservabilityCapabilities>
+    relations: List<RelationObservation>
+    indexes: List<IndexObservation>
+    queries: List<QueryObservation>
+    profiles: List<ExecutionProfile>
+    feedback: List<FeedbackObservation>
+    freshness: List<StatsFreshness>
+    contexts: List<RewriteContext>
+    features: List<ObservabilityFeature>
+    settings: List<ObservabilitySetting>
+}
+
+rule ContractTracksRuntimeObservations {
+    when: contract: ObservabilityContract.created
+    ensures: contract.relations.count >= 0
+}
+
+rule ObservationFeatureUsesNamespacePrefix {
+    when: feature: ObservabilityFeature.created
+    ensures: feature.qualified_name in {
+        "pg.seq_scan", "pg.seq_tup_read", "pg.idx_scan", "pg.idx_tup_fetch",
+        "pg.n_tup_ins", "pg.n_tup_upd", "pg.n_tup_del", "pg.n_tup_hot_upd",
+        "pg.n_live_tup", "pg.n_dead_tup", "pg.last_vacuum", "pg.last_autovacuum",
+        "pg.last_analyze", "pg.last_autoanalyze", "pg.stats_reset",
+        "pg.idx_tup_read", "pg.idx_tup_fetch", "pg.query_feedback",
+        "mysql.table_io_waits", "mysql.index_io_waits", "mysql.explain_analyze",
+        "mysql.histogram_json",
+        "sqlite.query_plan", "sqlite.explain", "sqlite.stat1",
+        "duckdb.estimated_size", "duckdb.explain_analyze"
+    }
+}
+
+rule PgObservabilityFeaturesUsePgPrefix {
+    when: feature: ObservabilityFeature.created
+    requires: feature.namespace = pg
+    ensures: feature.qualified_name in {
+        "pg.seq_scan", "pg.seq_tup_read", "pg.idx_scan", "pg.idx_tup_fetch",
+        "pg.n_tup_ins", "pg.n_tup_upd", "pg.n_tup_del", "pg.n_tup_hot_upd",
+        "pg.n_live_tup", "pg.n_dead_tup", "pg.last_vacuum", "pg.last_autovacuum",
+        "pg.last_analyze", "pg.last_autoanalyze", "pg.stats_reset",
+        "pg.idx_tup_read", "pg.idx_tup_fetch", "pg.query_feedback"
+    }
+}
+
+rule MysqlObservabilityFeaturesUseMysqlPrefix {
+    when: feature: ObservabilityFeature.created
+    requires: feature.namespace = mysql
+    ensures: feature.qualified_name in {
+        "mysql.table_io_waits", "mysql.index_io_waits", "mysql.explain_analyze",
+        "mysql.histogram_json"
+    }
+}
+
+rule SqliteObservabilityFeaturesUseSqlitePrefix {
+    when: feature: ObservabilityFeature.created
+    requires: feature.namespace = sqlite
+    ensures: feature.qualified_name in {
+        "sqlite.query_plan", "sqlite.explain", "sqlite.stat1"
+    }
+}
+
+rule DuckdbObservabilityFeaturesUseDuckdbPrefix {
+    when: feature: ObservabilityFeature.created
+    requires: feature.namespace = duckdb
+    ensures: feature.qualified_name in {
+        "duckdb.estimated_size", "duckdb.explain_analyze"
+    }
+}
+
+rule ObservabilityFeatureRecordsSourceSymbol {
+    when: feature: ObservabilityFeature.created
+    ensures: feature.source_symbol != ""
+}
+
+rule SettingsUseNamespacePrefix {
+    when: setting: ObservabilitySetting.created
+    ensures: setting.qualified_key in {
+        "pg.search_path", "pg.work_mem", "pg.timezone",
+        "mysql.sql_mode", "mysql.time_zone",
+        "sqlite.query_only", "sqlite.foreign_keys",
+        "duckdb.timezone", "duckdb.threads"
+    }
+}
+
+rule PgSettingsUsePgPrefix {
+    when: setting: ObservabilitySetting.created
+    requires: setting.namespace = pg
+    ensures: setting.qualified_key in {
+        "pg.search_path", "pg.work_mem", "pg.timezone"
+    }
+}
+
+rule MysqlSettingsUseMysqlPrefix {
+    when: setting: ObservabilitySetting.created
+    requires: setting.namespace = mysql
+    ensures: setting.qualified_key in {
+        "mysql.sql_mode", "mysql.time_zone"
+    }
+}
+
+invariant RewriteContextEpochsAreNonNegative {
+    for ctx in ObservabilityContract.contexts:
+        ctx.catalog_epoch >= 0
+}
+
+invariant RelationObservationCountsAreNonNegative {
+    for obs in ObservabilityContract.relations:
+        obs.live_rows >= 0 or obs.live_rows = null
+}

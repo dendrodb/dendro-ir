@@ -1041,6 +1041,33 @@ pub struct PgRelationAttrs {
     pub is_partition: Option<bool>,
     #[serde(default)]
     pub row_security_enabled: Option<bool>,
+    /// `pg_class.relforcerowsecurity`
+    #[serde(default)]
+    pub force_row_security: Option<bool>,
+    /// `pg_class.relispopulated`
+    #[serde(default)]
+    pub is_populated: Option<bool>,
+    /// `pg_class.relhasindex`
+    #[serde(default)]
+    pub has_index: Option<bool>,
+    /// `pg_class.relisshared`
+    #[serde(default)]
+    pub is_shared: Option<bool>,
+    /// `pg_class.relhastriggers`
+    #[serde(default)]
+    pub has_triggers: Option<bool>,
+    /// `pg_class.relhassubclass`
+    #[serde(default)]
+    pub has_subclass: Option<bool>,
+    /// `pg_class.relallvisible`
+    #[serde(default)]
+    pub all_visible: Option<u64>,
+    /// `pg_class.relnatts`
+    #[serde(default)]
+    pub natts: Option<u32>,
+    /// `pg_class.relchecks`
+    #[serde(default)]
+    pub checks: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1061,6 +1088,12 @@ pub struct MysqlRelationAttrs {
     pub table_collation: Option<String>,
     #[serde(default)]
     pub data_free: Option<u64>,
+    #[serde(default)]
+    pub max_data_length: Option<u64>,
+    #[serde(default)]
+    pub max_index_length: Option<u64>,
+    #[serde(default)]
+    pub check_time: Option<String>,
     #[serde(default)]
     pub created_at: Option<String>,
     #[serde(default)]
@@ -1113,6 +1146,32 @@ pub struct PgColumnAttrs {
     pub attgenerated_code: Option<String>,
     #[serde(default)]
     pub attidentity_code: Option<String>,
+    #[serde(default)]
+    pub attstorage: Option<String>,
+    #[serde(default)]
+    pub attcompression: Option<String>,
+    #[serde(default)]
+    pub attstattarget: Option<i32>,
+    #[serde(default)]
+    pub attndims: Option<i32>,
+    #[serde(default)]
+    pub attbyval: Option<bool>,
+    #[serde(default)]
+    pub attalign: Option<String>,
+    #[serde(default)]
+    pub attlen: Option<i32>,
+    #[serde(default)]
+    pub atttypmod: Option<i32>,
+    #[serde(default)]
+    pub atthasmissing: Option<bool>,
+    #[serde(default)]
+    pub attislocal: Option<bool>,
+    #[serde(default)]
+    pub attinhcount: Option<i32>,
+    #[serde(default)]
+    pub attoptions: Option<String>,
+    #[serde(default)]
+    pub attfdwoptions: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1129,6 +1188,12 @@ pub struct MysqlColumnAttrs {
     pub numeric_scale: Option<i64>,
     #[serde(default)]
     pub character_max_length: Option<u64>,
+    #[serde(default)]
+    pub character_octet_length: Option<u64>,
+    #[serde(default)]
+    pub datetime_precision: Option<u64>,
+    #[serde(default)]
+    pub privileges: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1167,6 +1232,14 @@ pub struct PgIndexAttrs {
     pub is_clustered: Option<bool>,
     #[serde(default)]
     pub is_replident: Option<bool>,
+    #[serde(default)]
+    pub is_immediate: Option<bool>,
+    #[serde(default)]
+    pub is_exclusion: Option<bool>,
+    #[serde(default)]
+    pub is_live: Option<bool>,
+    #[serde(default)]
+    pub check_xmin: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1177,6 +1250,8 @@ pub struct MysqlIndexAttrs {
     pub cardinality: Option<u64>,
     #[serde(default)]
     pub nullable: Option<bool>,
+    #[serde(default)]
+    pub packed: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1219,6 +1294,12 @@ pub struct PgConstraintAttrs {
     pub definition: Option<String>,
     #[serde(default)]
     pub match_type: Option<String>,
+    #[serde(default)]
+    pub no_inherit: Option<bool>,
+    #[serde(default)]
+    pub is_local: Option<bool>,
+    #[serde(default)]
+    pub inh_count: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1267,6 +1348,28 @@ pub struct MysqlTriggerAttrs {
     pub orientation: Option<String>,
     #[serde(default)]
     pub action_order: Option<u64>,
+    #[serde(default)]
+    pub action_condition: Option<String>,
+    #[serde(default)]
+    pub action_reference_old_table: Option<String>,
+    #[serde(default)]
+    pub action_reference_new_table: Option<String>,
+    #[serde(default)]
+    pub action_reference_old_row: Option<String>,
+    #[serde(default)]
+    pub action_reference_new_row: Option<String>,
+    #[serde(default)]
+    pub created: Option<String>,
+    #[serde(default)]
+    pub sql_mode: Option<String>,
+    #[serde(default)]
+    pub definer: Option<String>,
+    #[serde(default)]
+    pub character_set_client: Option<String>,
+    #[serde(default)]
+    pub collation_connection: Option<String>,
+    #[serde(default)]
+    pub database_collation: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1374,6 +1477,48 @@ pub enum ColumnStatisticsDialectAttrs {
         attrs: BTreeMap<String, String>,
     },
 }
+
+/// Dialect-owned metadata attributes must be addressable with a namespace
+/// prefix (`pg.reloptions`, `mysql.engine`, `sqlite.strict`, ...), mirroring
+/// MLIR dialect attribute names.
+pub trait DialectMetadataAttrs {
+    /// Namespace prefix of this attribute block.
+    fn namespace(&self) -> &str;
+
+    /// Qualified key `<namespace>.<local>` for a dialect-owned attribute.
+    fn qualified_key(&self, local: &str) -> String {
+        format!("{}.{}", self.namespace(), local)
+    }
+}
+
+macro_rules! impl_dialect_metadata_attrs {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl DialectMetadataAttrs for $ty {
+                fn namespace(&self) -> &str {
+                    match self {
+                        Self::Pg(_) => "pg",
+                        Self::Mysql(_) => "mysql",
+                        Self::Sqlite(_) => "sqlite",
+                        Self::Duckdb(_) => "duckdb",
+                        Self::Other { namespace, .. } => namespace.as_str(),
+                    }
+                }
+            }
+        )+
+    };
+}
+
+impl_dialect_metadata_attrs!(
+    SchemaDialectAttrs,
+    RelationDialectAttrs,
+    ColumnDialectAttrs,
+    IndexDialectAttrs,
+    ConstraintDialectAttrs,
+    TriggerDialectAttrs,
+    RelationStatisticsDialectAttrs,
+    ColumnStatisticsDialectAttrs,
+);
 
 /// Database schema metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

@@ -13,7 +13,14 @@
   `Attr`/`Type`，以及 `WindowSpec`/`FrameSpec` 的 payload 约定）；
 - `execution.allium`：物理执行契约（`ExecutionPlan`/`Fragment`/`Operator` DAG、
   `ScanSpec`/`DmlSpec`、物理属性、bitcode、RLS policy、flow、git 式事务/catalog、
-  `TableStats`、`PlanKey`、`Session`/`PlanCache`）。
+  `TableStats`、`PlanKey`、`Session`/`PlanCache`）；
+- `metadata.allium`：统一 catalog 元数据契约（`MetadataSnapshot`/关系/列/约束/索引/
+  触发器/统计 + 方言扩展），按 PG/MySQL 源码字段对齐；方言专有特性必须带
+  `pg.*` / `mysql.*` / `sqlite.*` / `duckdb.*` namespace 前缀；
+- `observability.allium`：运行时观测契约（`ObservabilityProvider`/
+  `ObservabilityCapabilities`/`RelationObservation`/`IndexObservation`/
+  `QueryObservation`/`ExecutionProfile`/`FeedbackObservation`/`StatsFreshness`/
+  `RewriteContext`），方言观测特性与设置同样带 namespace 前缀。
 
 来源文档：
 
@@ -32,13 +39,17 @@ allium check spec/logical.allium
 allium check spec/execution.allium
 allium check spec/wire.allium
 allium check spec/sql-frontend.allium
+allium check spec/metadata.allium
+allium check spec/observability.allium
 allium analyse spec/logical.allium
 allium analyse spec/execution.allium
 allium analyse spec/wire.allium
 allium analyse spec/sql-frontend.allium
+allium analyse spec/metadata.allium
+allium analyse spec/observability.allium
 ```
 
-`tests/spec.rs` 断言四份文件零 error/warning、零 analyse findings；
+`tests/spec.rs` 断言所有 spec 文件零 error/warning、零 analyse findings；
 `tests/spec_alignment.rs` 断言 spec 实体都有同名 Rust 类型、每个 `ExecOp`
 变体都出现在 execution spec 中。
 

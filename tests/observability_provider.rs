@@ -45,7 +45,7 @@ fn in_memory_provider_exposes_runtime_observations_to_rewrite() {
         explain_analyze: true,
         server_settings: true,
     });
-    obs.set_setting("search_path", "public");
+    obs.set_setting("pg.search_path", "public");
     let relation = ObjectName::qualified("public", "orders");
     obs.record_relation(RelationObservation {
         relation: relation.clone(),
@@ -92,7 +92,10 @@ fn in_memory_provider_exposes_runtime_observations_to_rewrite() {
     assert_eq!(provider.epoch(), obs.epoch());
     assert!(provider.capabilities().query_feedback);
     assert_eq!(
-        provider.settings().get("search_path").map(String::as_str),
+        provider
+            .settings()
+            .get("pg.search_path")
+            .map(String::as_str),
         Some("public")
     );
     let query = provider.query_observation(7).unwrap();

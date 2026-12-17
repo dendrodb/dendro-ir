@@ -183,10 +183,17 @@ pub struct RelationObservation {
     pub updates: Option<u64>,
     pub deletes: Option<u64>,
     pub sequential_scans: Option<u64>,
+    pub sequential_tuples_read: Option<u64>,
     pub index_scans: Option<u64>,
+    pub index_tuples_fetched: Option<u64>,
+    pub hot_updates: Option<u64>,
     pub last_analyzed: Option<String>,
     pub last_autoanalyzed: Option<String>,
+    pub last_vacuum: Option<String>,
+    pub last_autovacuum: Option<String>,
+    pub stats_reset: Option<String>,
     pub stats_freshness: Option<StatsFreshness>,
+    /// Open namespaced dialect extension (`pg.*`, `mysql.*`, ...).
     pub extra: BTreeMap<String, String>,
 }
 
@@ -234,6 +241,8 @@ pub trait ObservabilityProvider: Send + Sync {
     }
 
     /// Server/session settings relevant to rewrite legality/emission.
+    /// Dialect-specific setting keys are namespace-prefixed (`pg.search_path`,
+    /// `mysql.sql_mode`, ...).
     fn settings(&self) -> BTreeMap<String, String> {
         BTreeMap::new()
     }
@@ -322,7 +331,13 @@ impl InMemoryObservability {
     }
 
     pub fn set_setting(&mut self, key: impl Into<String>, value: impl Into<String>) {
-        self.settings.insert(key.into(), value.into());
+        let key = key.into();
+        let key = if key.contains('.') {
+            key
+        } else {
+            format!("default.{key}")
+        };
+        self.settings.insert(key, value.into());
         self.bump_epoch();
     }
 
