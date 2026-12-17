@@ -136,6 +136,9 @@ pub struct ColumnDef {
     pub collation: Option<String>,
 }
 
+use crate::channel::Dialect;
+
+/// 索引方法（覆盖常见 PG/MySQL/SQLite/DuckDB 索引类型；未知方法保留原文）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 #[serde(tag = "t", rename_all = "snake_case")]
@@ -144,7 +147,12 @@ pub enum IndexMethod {
     Hash,
     Fulltext,
     Vector,
-    Other(String),
+    Gin,
+    Gist,
+    Brin,
+    Spatial,
+    Bitmap,
+    Other { raw: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -884,6 +892,862 @@ impl MetaProvider for InMemoryCatalog {
     }
 }
 
+
+// ===========================================================================
+// Rich unified metadata contract (PG / MySQL / SQLite / DuckDB)
+// ===========================================================================
+//
+// The existing `TableDef`/`ColumnDef`/`IndexDef` remain the compact rewrite/
+// validation view.  The types below are the rich metadata surface needed for
+// query validation, rewrite and optimization across all four dialects:
+// catalog/schema/relation details, column details, full constraints, full
+// indexes (expressions/order/nulls/include/predicate/opclass/options) and
+// statistics.
+
+/// Fully qualified metadata object name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize)]
+pub struct ObjectName {
+    #[serde(default)]
+    pub catalog: Option<String>,
+    #[serde(default)]
+    pub schema: Option<String>,
+    pub name: String,
+}
+
+impl ObjectName {
+    pub fn simple(name: impl Into<String>) -> Self {
+        Self {
+            catalog: None,
+            schema: None,
+            name: name.into(),
+        }
+    }
+
+    pub fn qualified(schema: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            catalog: None,
+            schema: Some(schema.into()),
+            name: name.into(),
+        }
+    }
+
+    pub fn full(
+        catalog: Option<impl Into<String>>,
+        schema: Option<impl Into<String>>,
+        name: impl Into<String>,
+    ) -> Self {
+        Self {
+            catalog: catalog.map(Into::into),
+            schema: schema.map(Into::into),
+            name: name.into(),
+        }
+    }
+
+    pub fn from_table_name(name: &TableName) -> Self {
+        Self {
+            catalog: None,
+            schema: name.schema.clone(),
+            name: name.name.clone(),
+        }
+    }
+
+    pub fn to_table_name(&self) -> TableName {
+        TableName {
+            schema: self.schema.clone(),
+            name: self.name.clone(),
+        }
+    }
+
+    pub fn fold_key(&self, fold: bool) -> String {
+        let f = |s: &str| if fold { s.to_ascii_lowercase() } else { s.to_string() };
+        let cat = self.catalog.as_deref().map(|c| format!("{}.", f(c))).unwrap_or_default();
+        let sch = self.schema.as_deref().map(|x| format!("{}.", f(x))).unwrap_or_default();
+        format!("{cat}{sch}{}", f(&self.name))
+    }
+}
+
+/// Relation kind (table / view / materialized view / foreign / virtual / temp).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RelationKind {
+    Table,
+    PartitionedTable,
+    View,
+    MaterializedView,
+    ForeignTable,
+    VirtualTable,
+    TemporaryTable,
+    Other { raw: String },
+}
+
+impl Default for RelationKind {
+    fn default() -> Self {
+        RelationKind::Table
+    }
+}
+
+/// Database schema metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SchemaMeta {
+    #[serde(default)]
+    pub catalog: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub default_charset: Option<String>,
+    #[serde(default)]
+    pub default_collation: Option<String>,
+    #[serde(default)]
+    pub comment: Option<String>,
+    #[serde(default)]
+    pub is_system: bool,
+    #[serde(default)]
+    pub options: BTreeMap<String, String>,
+}
+
+/// Relation-level metadata (without columns/constraints/indexes).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RelationMeta {
+    #[serde(default)]
+    pub name: ObjectName,
+    #[serde(default)]
+    pub kind: RelationKind,
+    #[serde(default)]
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub comment: Option<String>,
+    #[serde(default)]
+    pub view_definition: Option<String>,
+    #[serde(default)]
+    pub row_count_estimate: Option<u64>,
+    #[serde(default)]
+    pub page_count: Option<u64>,
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
+    #[serde(default)]
+    pub avg_row_length: Option<u64>,
+    #[serde(default)]
+    pub tablespace: Option<String>,
+    #[serde(default)]
+    pub persistence: Option<String>,
+    #[serde(default)]
+    pub options: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdentityGeneration {
+    Always,
+    ByDefault,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct IdentitySpec {
+    pub generation: IdentityGeneration,
+    #[serde(default)]
+    pub start: Option<i64>,
+    #[serde(default)]
+    pub increment: Option<i64>,
+    #[serde(default)]
+    pub min: Option<i64>,
+    #[serde(default)]
+    pub max: Option<i64>,
+    #[serde(default)]
+    pub cycle: bool,
+}
+
+/// Full column metadata (SQLite `table_xinfo`, MySQL `COLUMNS`, PG
+/// `pg_attribute`, DuckDB `duckdb_columns()`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColumnMetadata {
+    pub name: String,
+    /// 0-based ordinal position.
+    pub ordinal: u32,
+    pub data_type: SqlType,
+    #[serde(default)]
+    pub raw_type: String,
+    pub nullable: Nullable,
+    #[serde(default)]
+    pub default: Option<String>,
+    #[serde(default)]
+    pub generated: bool,
+    #[serde(default)]
+    pub generation_expression: Option<String>,
+    #[serde(default)]
+    pub identity: Option<IdentitySpec>,
+    #[serde(default)]
+    pub auto_increment: bool,
+    #[serde(default)]
+    pub collation: Option<String>,
+    #[serde(default)]
+    pub charset: Option<String>,
+    #[serde(default)]
+    pub comment: Option<String>,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub primary_key: bool,
+    #[serde(default)]
+    pub extra: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SortOrder {
+    Asc,
+    Desc,
+    #[default]
+    Default,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NullsOrder {
+    First,
+    Last,
+    #[default]
+    Default,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexColumnMetadata {
+    /// 0-based position in the index key/include list.
+    pub ordinal: u32,
+    #[serde(default)]
+    pub column: Option<String>,
+    #[serde(default)]
+    pub expression: Option<String>,
+    #[serde(default)]
+    pub order: SortOrder,
+    #[serde(default)]
+    pub nulls: NullsOrder,
+    #[serde(default)]
+    pub collation: Option<String>,
+    #[serde(default)]
+    pub opclass: Option<String>,
+    #[serde(default)]
+    pub prefix_length: Option<u32>,
+    #[serde(default)]
+    pub included: bool,
+    #[serde(default)]
+    pub extra: BTreeMap<String, String>,
+}
+
+/// Full index metadata: key columns/expressions, order, nulls, collation,
+/// opclass, prefix lengths, included columns, partial predicate, tablespace,
+/// validity/readiness, origin and dialect-specific options.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexMetadata {
+    pub name: String,
+    #[serde(default)]
+    pub relation: ObjectName,
+    pub method: IndexMethod,
+    #[serde(default)]
+    pub unique: bool,
+    #[serde(default)]
+    pub primary: bool,
+    #[serde(default)]
+    pub columns: Vec<IndexColumnMetadata>,
+    #[serde(default)]
+    pub include_columns: Vec<String>,
+    #[serde(default)]
+    pub predicate: Option<String>,
+    #[serde(default)]
+    pub tablespace: Option<String>,
+    #[serde(default)]
+    pub comment: Option<String>,
+    #[serde(default = "default_true")]
+    pub valid: bool,
+    #[serde(default = "default_true")]
+    pub ready: bool,
+    #[serde(default)]
+    pub origin: Option<String>,
+    #[serde(default)]
+    pub definition: Option<String>,
+    #[serde(default)]
+    pub options: BTreeMap<String, String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferentialAction {
+    #[default]
+    NoAction,
+    Restrict,
+    Cascade,
+    SetNull,
+    SetDefault,
+}
+
+impl ReferentialAction {
+    pub fn from_name(name: &str) -> Self {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "cascade" => ReferentialAction::Cascade,
+            "restrict" => ReferentialAction::Restrict,
+            "set null" | "set_null" => ReferentialAction::SetNull,
+            "set default" | "set_default" => ReferentialAction::SetDefault,
+            _ => ReferentialAction::NoAction,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForeignKeyMetadata {
+    #[serde(default)]
+    pub name: Option<String>,
+    pub columns: Vec<String>,
+    pub referenced_relation: ObjectName,
+    pub referenced_columns: Vec<String>,
+    #[serde(default)]
+    pub on_update: ReferentialAction,
+    #[serde(default)]
+    pub on_delete: ReferentialAction,
+    #[serde(default)]
+    pub match_type: Option<String>,
+    #[serde(default)]
+    pub deferrable: bool,
+    #[serde(default)]
+    pub initially_deferred: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConstraintKind {
+    PrimaryKey,
+    Unique,
+    ForeignKey,
+    Check,
+    NotNull,
+    Exclusion,
+    Other { raw: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConstraintMetadata {
+    #[serde(default)]
+    pub name: Option<String>,
+    pub kind: ConstraintKind,
+    #[serde(default)]
+    pub columns: Vec<String>,
+    #[serde(default)]
+    pub referenced: Option<ForeignKeyMetadata>,
+    #[serde(default)]
+    pub expression: Option<String>,
+    #[serde(default)]
+    pub deferrable: bool,
+    #[serde(default)]
+    pub initially_deferred: bool,
+    #[serde(default)]
+    pub enforced: Option<bool>,
+    #[serde(default)]
+    pub validated: Option<bool>,
+    #[serde(default)]
+    pub comment: Option<String>,
+    #[serde(default)]
+    pub options: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriggerMetadata {
+    pub name: String,
+    #[serde(default)]
+    pub relation: ObjectName,
+    #[serde(default)]
+    pub timing: Option<String>,
+    #[serde(default)]
+    pub events: Vec<String>,
+    pub definition: String,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub comment: Option<String>,
+    #[serde(default)]
+    pub options: BTreeMap<String, String>,
+}
+
+/// Per-column statistics.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ColumnStatistics {
+    #[serde(default)]
+    pub null_fraction: Option<f64>,
+    #[serde(default)]
+    pub distinct_count: Option<u64>,
+    #[serde(default)]
+    pub average_width: Option<u32>,
+    #[serde(default)]
+    pub min_value: Option<String>,
+    #[serde(default)]
+    pub max_value: Option<String>,
+    #[serde(default)]
+    pub most_common: Vec<(String, u64)>,
+    #[serde(default)]
+    pub histogram_buckets: Vec<HistogramBucket>,
+    #[serde(default)]
+    pub correlation: Option<f64>,
+    #[serde(default)]
+    pub extra: BTreeMap<String, String>,
+}
+
+/// Relation-level statistics (optimizer input).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct RelationStatistics {
+    #[serde(default)]
+    pub row_count: Option<u64>,
+    #[serde(default)]
+    pub page_count: Option<u64>,
+    #[serde(default)]
+    pub avg_row_length: Option<u64>,
+    #[serde(default)]
+    pub total_bytes: Option<u64>,
+    #[serde(default)]
+    pub last_analyzed: Option<String>,
+    #[serde(default)]
+    pub columns: BTreeMap<String, ColumnStatistics>,
+    #[serde(default)]
+    pub extra: BTreeMap<String, String>,
+}
+
+/// Complete metadata record for one relation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RelationMetadata {
+    pub relation: RelationMeta,
+    #[serde(default)]
+    pub columns: Vec<ColumnMetadata>,
+    #[serde(default)]
+    pub constraints: Vec<ConstraintMetadata>,
+    #[serde(default)]
+    pub indexes: Vec<IndexMetadata>,
+    #[serde(default)]
+    pub triggers: Vec<TriggerMetadata>,
+    #[serde(default)]
+    pub statistics: Option<RelationStatistics>,
+    #[serde(default)]
+    pub sources: Vec<String>,
+    #[serde(default)]
+    pub options: BTreeMap<String, String>,
+}
+
+impl RelationMetadata {
+    pub fn primary_key(&self) -> Vec<String> {
+        if let Some(c) = self
+            .constraints
+            .iter()
+            .find(|c| matches!(c.kind, ConstraintKind::PrimaryKey))
+        {
+            return c.columns.clone();
+        }
+        self.columns
+            .iter()
+            .filter(|c| c.primary_key)
+            .map(|c| c.name.clone())
+            .collect()
+    }
+
+    pub fn column_index(&self, name: &str) -> Option<u32> {
+        self.columns
+            .iter()
+            .position(|c| c.name == name)
+            .map(|i| i as u32)
+    }
+
+    /// Convert to the compact `TableDef` consumed by existing validation and
+    /// rewrite (DISTINCT/JOIN elimination etc.).
+    pub fn to_table_def(&self, scope: Scope) -> TableDef {
+        let columns = self
+            .columns
+            .iter()
+            .map(|c| ColumnDef {
+                name: c.name.clone(),
+                ty: c.data_type.clone(),
+                raw: if c.raw_type.is_empty() {
+                    None
+                } else {
+                    Some(c.raw_type.clone())
+                },
+                nullable: c.nullable,
+                default: match (&c.identity, &c.default) {
+                    (Some(_), _) => Some(DefaultSpec::Identity),
+                    (None, Some(d)) => Some(DefaultSpec::Literal(Literal::Text(d.clone()))),
+                    (None, None) if c.auto_increment => Some(DefaultSpec::AutoIncrement),
+                    (None, None) => None,
+                },
+                generated: c.generated,
+                collation: c.collation.clone(),
+            })
+            .collect();
+        let mut unique = Vec::new();
+        let mut foreign_keys = Vec::new();
+        let mut checks = Vec::new();
+        let mut index_defs = Vec::new();
+        for c in &self.constraints {
+            match &c.kind {
+                ConstraintKind::Unique => unique.push(UniqueConstraint {
+                    name: c.name.clone(),
+                    columns: c.columns.clone(),
+                }),
+                ConstraintKind::ForeignKey => {
+                    if let Some(fk) = &c.referenced {
+                        foreign_keys.push(ForeignKey {
+                            name: c.name.clone().or_else(|| fk.name.clone()),
+                            columns: fk.columns.clone(),
+                            references: fk.referenced_relation.to_table_name(),
+                            referenced_columns: fk.referenced_columns.clone(),
+                        });
+                    }
+                }
+                ConstraintKind::Check => {
+                    if let Some(expr) = &c.expression {
+                        checks.push(CheckConstraint {
+                            name: c.name.clone(),
+                            expression: expr.clone(),
+                        });
+                    }
+                }
+                ConstraintKind::Exclusion => {
+                    if let Some(expr) = &c.expression {
+                        checks.push(CheckConstraint {
+                            name: c.name.clone(),
+                            expression: expr.clone(),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        for idx in &self.indexes {
+            let columns: Vec<String> = idx
+                .columns
+                .iter()
+                .filter(|c| !c.included)
+                .map(|c| {
+                    c.column
+                        .clone()
+                        .or_else(|| c.expression.clone())
+                        .unwrap_or_default()
+                })
+                .filter(|s| !s.is_empty())
+                .collect();
+            index_defs.push(IndexDef {
+                name: idx.name.clone(),
+                columns,
+                unique: idx.unique,
+                method: idx.method.clone(),
+            });
+        }
+        let table_checks: Vec<CheckDef> = self
+            .constraints
+            .iter()
+            .filter(|c| matches!(c.kind, ConstraintKind::Check))
+            .filter_map(|c| {
+                c.expression.as_ref().map(|expr| CheckDef {
+                    name: c.name.clone(),
+                    expr: expr.clone(),
+                })
+            })
+            .collect();
+
+        TableDef {
+            name: self.relation.name.to_table_name(),
+            scope,
+            columns,
+            constraints: TableConstraints {
+                unique,
+                foreign_keys,
+                checks,
+            },
+            primary_key: self.primary_key(),
+            indexes: index_defs,
+            value_types: Vec::new(),
+            ext_fields: Vec::new(),
+            checks: table_checks,
+            sources: self.sources.clone(),
+        }
+    }
+}
+
+/// Complete metadata snapshot for a database/dialect.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MetadataSnapshot {
+    pub dialect: Dialect,
+    #[serde(default)]
+    pub schemas: Vec<SchemaMeta>,
+    #[serde(default)]
+    pub relations: Vec<RelationMetadata>,
+    #[serde(default)]
+    pub sources: Vec<String>,
+}
+
+impl MetadataSnapshot {
+    pub fn new(dialect: Dialect) -> Self {
+        Self {
+            dialect,
+            schemas: Vec::new(),
+            relations: Vec::new(),
+            sources: Vec::new(),
+        }
+    }
+}
+
+/// Unified metadata provider interface (PG / MySQL / SQLite / DuckDB).
+///
+/// Consumers performing query validation, rewriting and optimization should
+/// depend on this trait (or on [`MetaProvider`] via [`InMemoryMetadataCatalog`]).
+pub trait MetadataProvider: Send + Sync {
+    fn dialect(&self) -> Dialect;
+    fn epoch(&self) -> u64;
+    fn schemas(&self) -> MetaResult<Vec<SchemaMeta>>;
+    fn relations(&self, schema: Option<&str>) -> MetaResult<Vec<RelationMeta>>;
+    fn relation(&self, name: &ObjectName) -> MetaResult<Option<Arc<RelationMetadata>>>;
+
+    fn indexes(&self, name: &ObjectName) -> MetaResult<Vec<IndexMetadata>> {
+        Ok(self
+            .relation(name)?
+            .map(|r| r.indexes.clone())
+            .unwrap_or_default())
+    }
+
+    fn constraints(&self, name: &ObjectName) -> MetaResult<Vec<ConstraintMetadata>> {
+        Ok(self
+            .relation(name)?
+            .map(|r| r.constraints.clone())
+            .unwrap_or_default())
+    }
+
+    fn statistics(&self, name: &ObjectName) -> MetaResult<Option<RelationStatistics>> {
+        Ok(self.relation(name)?.and_then(|r| r.statistics.clone()))
+    }
+
+    /// Adapter to the compact rewrite/validation provider.
+    fn table_def(&self, name: &ObjectName) -> MetaResult<Option<Arc<TableDef>>> {
+        Ok(self
+            .relation(name)?
+            .map(|rel| Arc::new(rel.to_table_def(Scope::Shared))))
+    }
+}
+
+/// In-memory rich metadata catalog (reference provider; also implements
+/// [`MetaProvider`] for existing rewrite/validation consumers).
+#[derive(Debug, Clone)]
+pub struct InMemoryMetadataCatalog {
+    dialect: Dialect,
+    fold: bool,
+    epoch: u64,
+    schemas: Vec<SchemaMeta>,
+    relations: Vec<Arc<RelationMetadata>>,
+}
+
+impl InMemoryMetadataCatalog {
+    pub fn new(dialect: Dialect) -> Self {
+        Self {
+            dialect,
+            fold: true,
+            epoch: 0,
+            schemas: Vec::new(),
+            relations: Vec::new(),
+        }
+    }
+
+    pub fn with_fold(mut self, fold: bool) -> Self {
+        self.fold = fold;
+        self
+    }
+
+    pub fn from_snapshot(snapshot: MetadataSnapshot) -> Self {
+        let mut cat = Self::new(snapshot.dialect);
+        cat.schemas = snapshot.schemas;
+        cat.relations = snapshot.relations.into_iter().map(Arc::new).collect();
+        if !snapshot.sources.is_empty() {
+            cat.epoch = cat.epoch.saturating_add(1);
+        }
+        cat
+    }
+
+    pub fn snapshot(&self) -> MetadataSnapshot {
+        MetadataSnapshot {
+            dialect: self.dialect,
+            schemas: self.schemas.clone(),
+            relations: self.relations.iter().map(|r| (**r).clone()).collect(),
+            sources: self
+                .relations
+                .iter()
+                .flat_map(|r| r.sources.iter().cloned())
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+        }
+    }
+
+    pub fn put_schema(&mut self, schema: SchemaMeta) {
+        if let Some(slot) = self.schemas.iter_mut().find(|s| {
+            let eq = |a: &str, b: Option<&str>| match b {
+                Some(b) if self.fold => a.eq_ignore_ascii_case(b),
+                Some(b) => a == b,
+                None => true,
+            };
+            eq(&s.name, Some(&schema.name))
+                && match (&s.catalog, &schema.catalog) {
+                    (Some(a), Some(b)) if self.fold => a.eq_ignore_ascii_case(b),
+                    (Some(a), Some(b)) => a == b,
+                    (None, None) => true,
+                    _ => false,
+                }
+        }) {
+            *slot = schema;
+        } else {
+            self.schemas.push(schema);
+        }
+        self.epoch = self.epoch.saturating_add(1);
+    }
+
+    pub fn put_relation(&mut self, relation: RelationMetadata) {
+        let key = relation.relation.name.fold_key(self.fold);
+        if let Some(slot) = self
+            .relations
+            .iter_mut()
+            .find(|r| r.relation.name.fold_key(self.fold) == key)
+        {
+            *slot = Arc::new(relation);
+        } else {
+            self.relations.push(Arc::new(relation));
+        }
+        self.epoch = self.epoch.saturating_add(1);
+    }
+
+    pub fn remove_relation(&mut self, name: &ObjectName) -> bool {
+        let key = name.fold_key(self.fold);
+        let before = self.relations.len();
+        self.relations
+            .retain(|r| r.relation.name.fold_key(self.fold) != key);
+        if self.relations.len() != before {
+            self.epoch = self.epoch.saturating_add(1);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn update_statistics(
+        &mut self,
+        name: &ObjectName,
+        statistics: RelationStatistics,
+    ) -> bool {
+        let Some(index) = self.find_relation_index(name) else {
+            return false;
+        };
+        let mut next = (*self.relations[index]).clone();
+        next.statistics = Some(statistics);
+        self.relations[index] = Arc::new(next);
+        self.epoch = self.epoch.saturating_add(1);
+        true
+    }
+
+    fn name_eq(&self, a: &str, b: &str) -> bool {
+        if self.fold {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    }
+
+    fn opt_eq(&self, stored: &Option<String>, wanted: &Option<String>) -> bool {
+        match wanted {
+            Some(w) => stored.as_deref().is_some_and(|s| self.name_eq(s, w)),
+            None => true,
+        }
+    }
+
+    fn find_relation_index(&self, wanted: &ObjectName) -> Option<usize> {
+        self.relations.iter().position(|r| {
+            self.opt_eq(&r.relation.name.catalog, &wanted.catalog)
+                && self.opt_eq(&r.relation.name.schema, &wanted.schema)
+                && self.name_eq(&r.relation.name.name, &wanted.name)
+        })
+    }
+}
+
+impl MetadataProvider for InMemoryMetadataCatalog {
+    fn dialect(&self) -> Dialect {
+        self.dialect
+    }
+
+    fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    fn schemas(&self) -> MetaResult<Vec<SchemaMeta>> {
+        Ok(self.schemas.clone())
+    }
+
+    fn relations(&self, schema: Option<&str>) -> MetaResult<Vec<RelationMeta>> {
+        Ok(self
+            .relations
+            .iter()
+            .filter(|r| {
+                schema.is_none_or(|wanted| {
+                    r.relation
+                        .name
+                        .schema
+                        .as_deref()
+                        .is_some_and(|s| self.name_eq(s, wanted))
+                })
+            })
+            .map(|r| r.relation.clone())
+            .collect())
+    }
+
+    fn relation(&self, name: &ObjectName) -> MetaResult<Option<Arc<RelationMetadata>>> {
+        Ok(self.find_relation_index(name).map(|i| self.relations[i].clone()))
+    }
+}
+
+impl MetaProvider for InMemoryMetadataCatalog {
+    fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    fn table(&self, name: &TableName) -> MetaResult<Option<Arc<TableDef>>> {
+        self.table_def(&ObjectName::from_table_name(name))
+    }
+
+    fn stats(&self, name: &TableName) -> MetaResult<Option<TableStats>> {
+        let Some(rel) = self.relation(&ObjectName::from_table_name(name))? else {
+            return Ok(None);
+        };
+        let Some(stats) = &rel.statistics else {
+            return Ok(None);
+        };
+        let rows = stats.row_count.unwrap_or(0);
+        let mut out = TableStats::new(rows);
+        if let Some(s) = &rel.statistics {
+            for (col, cs) in &s.columns {
+                if let Some(ndv) = cs.distinct_count {
+                    out.ndv.insert(col.clone(), ndv.max(1));
+                }
+                let min = cs.min_value.as_deref().and_then(|v| v.parse::<i64>().ok());
+                let max = cs.max_value.as_deref().and_then(|v| v.parse::<i64>().ok());
+                if let (Some(min), Some(max)) = (min, max) {
+                    out.columns.insert(
+                        col.clone(),
+                        ColumnStats {
+                            min,
+                            max,
+                            buckets: cs.histogram_buckets.clone(),
+                        },
+                    );
+                }
+            }
+        }
+        Ok(Some(out))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1114,5 +1978,154 @@ mod tests {
         assert_eq!(t.fold_key(false), "MixedCase");
         let q = TableName::qualified("PG_Catalog", "Tables");
         assert_eq!(q.fold_key(true), "pg_catalog.tables");
+    }
+
+    #[test]
+    fn rich_metadata_contract_roundtrips_and_provides_compact_views() {
+        let snapshot = MetadataSnapshot {
+            dialect: Dialect::Pg,
+            schemas: vec![SchemaMeta {
+                catalog: Some("app".into()),
+                name: "public".into(),
+                ..Default::default()
+            }],
+            relations: vec![RelationMetadata {
+                relation: RelationMeta {
+                    name: ObjectName::full(Some("app"), Some("public"), "orders"),
+                    kind: RelationKind::Table,
+                    ..Default::default()
+                },
+                columns: vec![ColumnMetadata {
+                    name: "id".into(),
+                    ordinal: 0,
+                    data_type: SqlType::Int {
+                        bits: 64,
+                        signed: true,
+                    },
+                    raw_type: "bigint".into(),
+                    nullable: Nullable::No,
+                    default: None,
+                    generated: false,
+                    generation_expression: None,
+                    identity: Some(IdentitySpec {
+                        generation: IdentityGeneration::ByDefault,
+                        start: None,
+                        increment: None,
+                        min: None,
+                        max: None,
+                        cycle: false,
+                    }),
+                    auto_increment: true,
+                    collation: None,
+                    charset: None,
+                    comment: None,
+                    hidden: false,
+                    primary_key: true,
+                    extra: BTreeMap::new(),
+                }],
+                constraints: vec![ConstraintMetadata {
+                    name: Some("orders_pkey".into()),
+                    kind: ConstraintKind::PrimaryKey,
+                    columns: vec!["id".into()],
+                    referenced: None,
+                    expression: None,
+                    deferrable: false,
+                    initially_deferred: false,
+                    enforced: Some(true),
+                    validated: Some(true),
+                    comment: None,
+                    options: BTreeMap::new(),
+                }],
+                indexes: vec![IndexMetadata {
+                    name: "orders_pkey".into(),
+                    relation: ObjectName::full(Some("app"), Some("public"), "orders"),
+                    method: IndexMethod::BTree,
+                    unique: true,
+                    primary: true,
+                    columns: vec![IndexColumnMetadata {
+                        ordinal: 0,
+                        column: Some("id".into()),
+                        expression: None,
+                        order: SortOrder::Asc,
+                        nulls: NullsOrder::Last,
+                        collation: None,
+                        opclass: Some("int8_ops".into()),
+                        prefix_length: None,
+                        included: false,
+                        extra: BTreeMap::new(),
+                    }],
+                    include_columns: Vec::new(),
+                    predicate: None,
+                    tablespace: None,
+                    comment: None,
+                    valid: true,
+                    ready: true,
+                    origin: None,
+                    definition: None,
+                    options: BTreeMap::new(),
+                }],
+                triggers: Vec::new(),
+                statistics: Some(RelationStatistics {
+                    row_count: Some(42),
+                    columns: BTreeMap::from([(
+                        "id".into(),
+                        ColumnStatistics {
+                            distinct_count: Some(42),
+                            min_value: Some("1".into()),
+                            max_value: Some("42".into()),
+                            ..Default::default()
+                        },
+                    )]),
+                    ..Default::default()
+                }),
+                sources: vec!["introspect:pg".into()],
+                options: BTreeMap::new(),
+            }],
+            sources: Vec::new(),
+        };
+        let encoded = serde_json::to_string(&snapshot).unwrap();
+        let decoded: MetadataSnapshot = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, snapshot);
+
+        let catalog = InMemoryMetadataCatalog::from_snapshot(snapshot);
+        let rel = MetadataProvider::relation(
+            &catalog,
+            &ObjectName::full(Some("app"), Some("public"), "orders"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(rel.primary_key(), vec!["id".to_string()]);
+        let def = MetadataProvider::table_def(
+            &catalog,
+            &ObjectName::full(Some("app"), Some("public"), "orders"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(def.name, TableName::qualified("public", "orders"));
+        assert_eq!(def.primary_key, vec!["id".to_string()]);
+        let stats = MetaProvider::stats(
+            &catalog,
+            &TableName::qualified("public", "orders"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(stats.rows, 42);
+
+        let mut catalog = catalog;
+        assert!(catalog.update_statistics(
+            &ObjectName::full(Some("app"), Some("public"), "orders"),
+            RelationStatistics {
+                row_count: Some(100),
+                ..Default::default()
+            },
+        ));
+        assert_eq!(
+            catalog
+                .statistics(&ObjectName::full(Some("app"), Some("public"), "orders"))
+                .unwrap()
+                .unwrap()
+                .row_count,
+            Some(100)
+        );
     }
 }

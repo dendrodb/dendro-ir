@@ -14,7 +14,8 @@
 use crate::ops::{lookup_op, Portability};
 
 /// Source/target dialect identity for the dialect channel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Dialect {
     Pg,
     Mysql,
