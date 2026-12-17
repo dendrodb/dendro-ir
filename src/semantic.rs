@@ -830,6 +830,32 @@ impl PackageDef {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SemanticDmlKind {
+    Insert,
+    Update,
+    Delete,
+}
+
+/// Field/row policy decision recorded for an INSERT/UPDATE/DELETE execution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmlPolicyDecision {
+    pub kind: SemanticDmlKind,
+    pub target: String,
+    pub allowed: bool,
+    #[serde(default)]
+    pub denied_fields: Vec<String>,
+    #[serde(default)]
+    pub matched_rows: usize,
+    #[serde(default)]
+    pub affected_rows: usize,
+    #[serde(default)]
+    pub skipped_rows: usize,
+    #[serde(default)]
+    pub reasons: Vec<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SemanticTypeForm {

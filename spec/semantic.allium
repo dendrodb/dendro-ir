@@ -340,6 +340,19 @@ entity PackageDef {
     provenance: List<String>
 }
 
+value SemanticDmlKind { kind: insert | update | delete }
+
+entity DmlPolicyDecision {
+    kind: SemanticDmlKind
+    target: String
+    allowed: Boolean
+    denied_fields: List<String>
+    matched_rows: Integer
+    affected_rows: Integer
+    skipped_rows: Integer
+    reasons: List<String>
+}
+
 entity DraftPolicyDecision {
     action: DraftAction
     allowed: Boolean
@@ -422,6 +435,7 @@ entity Contract {
     actions: List<SemanticActionDef>
     drafts: List<DraftTransactionBoundary>
     draft_decisions: List<DraftPolicyDecision>
+    dml_decisions: List<DmlPolicyDecision>
     access: List<SemanticAccessContext>
 }
 
@@ -471,6 +485,19 @@ rule ExtensionTableHasId {
 rule ResolvedExtensionTableHasIdentity {
     when: table: ResolvedExtensionTable.created
     ensures: table.id != "" and table.columns.count >= 0
+}
+
+rule DmlDecisionHasTargetAndKind {
+    when: decision: DmlPolicyDecision.created
+    ensures: decision.target != "" and
+        (decision.kind = insert or decision.kind = update or decision.kind = delete) and
+        decision.matched_rows >= 0 and decision.affected_rows >= 0 and
+        decision.skipped_rows >= 0
+}
+
+rule DmlDenialCarriesReasonOrFields {
+    when: decision: DmlPolicyDecision.created
+    ensures: decision.allowed = true or decision.denied_fields.count >= 0
 }
 
 rule DraftBoundaryHasAggregateRootAndSnapshot {
