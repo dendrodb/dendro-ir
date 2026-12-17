@@ -87,6 +87,7 @@ pub mod verify;
 pub mod vector;
 pub mod vm;
 pub mod wal;
+pub mod wire;
 pub mod window;
 pub mod workload;
 
