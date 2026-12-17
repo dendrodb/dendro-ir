@@ -1,9 +1,11 @@
 -- allium: 3
 -- e2e-restore.allium
 --
--- Normative contract for stage-1 SQL e2e restoration (byte2byte primary,
--- structural and result modes scaffolded) and the dedicated encoding-style IR
--- plus single-step nanopass removal.
+-- Normative contract for SQL e2e restoration phases:
+--   phase 1 byte2byte (encoding-style IR + single-step nanopass removal),
+--   phase 2 structural alignment (orig -> ir_A -> target SQL -> ir_B; ir_A == ir_B),
+--   phase 3 result equivalence (egg/saturation deferred until DB statistics
+--   import/versioning mechanism exists).
 
 value RestoreStrategy { kind: byte2byte | structural | result }
 value EncodingChunkKind {
@@ -51,6 +53,20 @@ entity StrippedModule {
     semantic_root_preserved: Boolean
 }
 
+entity StructuralAlignment {
+    source_dialect: String
+    target_dialect: String
+    original_sql: String
+    target_sql: String
+    ir_equal: Boolean
+    style_free: Boolean
+}
+
+entity Phase3EgraphReadiness {
+    statistics_import_mechanism: String
+    egg_status: String
+}
+
 entity CorpusReport {
     strategy: RestoreStrategy
     total: Integer
@@ -89,6 +105,21 @@ rule StructuralModeIsEncodingFree {
 rule EncodingStripRemovesAllStyleOps {
     when: stripped: StrippedModule.created
     ensures: stripped.encoding_ops_remaining = 0 and stripped.semantic_root_preserved = true
+}
+
+rule StructuralAlignmentKeepsIrEqual {
+    when: alignment: StructuralAlignment.created
+    ensures: alignment.ir_equal = true and alignment.style_free = true
+}
+
+rule StructuralAlignmentEmitsTargetSql {
+    when: alignment: StructuralAlignment.created
+    ensures: alignment.target_sql != ""
+}
+
+rule EgraphDeferredWithoutStatisticsImport {
+    when: readiness: Phase3EgraphReadiness.created
+    ensures: readiness.egg_status != "integrated" or readiness.statistics_import_mechanism = "available"
 }
 
 rule CorpusReportClassifiesEveryRow {

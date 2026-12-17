@@ -6,7 +6,8 @@
   txn status/error）；不参与 dendro-ir Rust 类型对齐；
 - `sql-frontend.allium`：dendro-parse/dendro-sql 的 SQL 前端/AST 边界契约；不参与
   dendro-ir Rust 类型对齐；
-- `e2e-restore.allium`：阶段一 e2e 还原策略（byte2byte/structural/result）、
+- `e2e-restore.allium`：e2e 还原阶段策略（phase 1 byte2byte、phase 2
+  structural alignment `ir_A == ir_B`、phase 3 result/egg 暂缓）、
   encoding-style IR 与单步 strip nanopass 的规范契约；
 - `logical.allium`：std dialect 逻辑 IR（`Module`/`Function`/`Block`/`Operation`/
   `Attr`/`Type`，以及 `WindowSpec`/`FrameSpec` 的 payload 约定）；

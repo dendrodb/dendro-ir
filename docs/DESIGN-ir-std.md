@@ -127,7 +127,10 @@ Phase-1 e2e 契约（SQL→IR→SQL→IR，源 span 除外逐项相等）：
 - 注释按锚点包装到目标 op（输入类型保持，verifier 校验）；行注释发射时补
   换行；模块级 leading/trailing 注释以根包装保留顺序。
 - 语料门禁报告 `silent_loss == 0`；`supported`/`emitted`/`explicit_unsupported`/
-  `parse_error` 逐行分类（`dendro-gate/scripts/e2e_corpora.sh`）。
+  `parse_error` 逐行分类（`dendro-parse/scripts/e2e_corpora.sh`）。
+- Phase 2 结构对齐：`orig sql -> ir_A -> target sql -> ir_B` 要求
+  `ir_A == ir_B`（忽略 span、style-free）；Phase 3 结果等价/egg 因缺少数据库
+  统计信息引入机制暂缓（见 `spec/e2e-restore.allium`）。
 
 ## 3. 关键设计选择
 
