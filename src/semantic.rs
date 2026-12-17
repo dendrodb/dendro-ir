@@ -393,6 +393,10 @@ pub struct PolicyDef {
     pub roles: Vec<String>,
     #[serde(default)]
     pub condition: Option<SemanticExpr>,
+    /// Owning extension id when this policy was declared inside an Extension
+    /// extension policy block (restricted to that extension's own fields).
+    #[serde(default)]
+    pub extension_id: Option<String>,
     #[serde(default)]
     pub provenance: Vec<String>,
 }

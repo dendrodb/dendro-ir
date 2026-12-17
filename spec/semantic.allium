@@ -165,6 +165,7 @@ entity PolicyDef {
     effect: PolicyEffect
     roles: List<String>
     condition: SemanticExpr?
+    extension_id: String?
     provenance: List<String>
 }
 
