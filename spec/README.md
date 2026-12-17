@@ -20,7 +20,11 @@
 - `observability.allium`：运行时观测契约（`ObservabilityProvider`/
   `ObservabilityCapabilities`/`RelationObservation`/`IndexObservation`/
   `QueryObservation`/`ExecutionProfile`/`FeedbackObservation`/`StatsFreshness`/
-  `RewriteContext`），方言观测特性与设置同样带 namespace 前缀。
+  `RewriteContext`），方言观测特性与设置同样带 namespace 前缀；
+- `semantic.allium`：语义层编译契约（`EntityDef`/`AggregateDef`/`ViewDef`/
+  `ExtensionDef`/`BindingDef`/`PolicyDef`/`TypeDef`/`SemanticCatalogSnapshot`/
+  `ResolvedSemanticRelation`、`RecordVersioning = latest|pinned|inherit`），文本
+  声明是权威源，语义对象独立于物理 `MetadataSnapshot`。
 
 来源文档：
 
@@ -41,12 +45,14 @@ allium check spec/wire.allium
 allium check spec/sql-frontend.allium
 allium check spec/metadata.allium
 allium check spec/observability.allium
+allium check spec/semantic.allium
 allium analyse spec/logical.allium
 allium analyse spec/execution.allium
 allium analyse spec/wire.allium
 allium analyse spec/sql-frontend.allium
 allium analyse spec/metadata.allium
 allium analyse spec/observability.allium
+allium analyse spec/semantic.allium
 ```
 
 `tests/spec.rs` 断言所有 spec 文件零 error/warning、零 analyse findings；

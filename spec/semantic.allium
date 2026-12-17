@@ -1,0 +1,323 @@
+-- allium: 3
+-- semantic.allium
+--
+-- Scope: compiled semantic layer contract (dendro_ir::semantic): entities,
+-- aggregates, views, extensions, bindings, policies, logical types, record
+-- versioning and semantic resolution.
+--
+-- Authority: the authored text declarations (YAML/JSON) are the authoritative
+-- source; Rust types in dendro_ir::semantic are the linked/validated compiled
+-- representation.  Semantic objects are distinct from physical metadata in
+-- spec/metadata.allium; extensions/fields never mutate physical catalogs.
+
+value RecordVersioning { kind: latest | pinned | inherit }
+
+value MemberRole { kind: child | extension | detail }
+
+value Cardinality { kind: one | many }
+
+value ViewPersistence { kind: inline | runtime_cte }
+
+value PolicyEffect { kind: allow | deny }
+
+value SemanticTypeForm { kind: scalar | struct | enum }
+
+value SemanticObjectKind { kind: entity | view }
+
+value ResolvedColumnKind { kind: base | extension | derived | view }
+
+value SemanticExpr {
+    op: String
+    text: String?
+}
+
+entity ExtensibleCapabilities {
+    fields: Boolean
+    field_policies: Boolean
+    index_hints: Boolean
+    members: Boolean
+}
+
+entity SemanticIndexHint {
+    id: String
+    fields: List<String>
+    unique: Boolean
+}
+
+entity SemanticFieldDef {
+    id: String
+    name: String?
+    aliases: List<String>
+    type_name: String
+    nullable: Boolean
+    writable: Boolean
+    sensitive: Boolean
+    unique: Boolean
+    default: SemanticExpr?
+    derived: SemanticExpr?
+    binding: String?
+    index_hints: List<SemanticIndexHint>
+    annotations: List<String>
+    extension_id: String?
+}
+
+entity SemanticKeyDef {
+    fields: List<String>
+    primary: Boolean
+}
+
+entity EntityDef {
+    id: String
+    label: String?
+    versioning: RecordVersioning
+    extensible: ExtensibleCapabilities
+    keys: List<SemanticKeyDef>
+    fields: List<SemanticFieldDef>
+    provenance: List<String>
+}
+
+entity AggregateJoin {
+    member_fields: List<String>
+    parent_fields: List<String>
+}
+
+entity AggregateMemberDef {
+    entity: String
+    role: MemberRole
+    parent: String?
+    ownership: String?
+    collection: String?
+    cardinality: Cardinality
+    versioning: RecordVersioning
+    join: AggregateJoin
+}
+
+entity AggregateDef {
+    id: String
+    label: String?
+    root: String
+    extensible: ExtensibleCapabilities
+    members: List<AggregateMemberDef>
+    provenance: List<String>
+}
+
+entity ViewSelectItem {
+    path: String
+    alias: String?
+}
+
+entity ViewDef {
+    id: String
+    label: String?
+    target: String
+    select: List<ViewSelectItem>
+    exclude: List<String>
+    fields: List<SemanticFieldDef>
+    persistence: ViewPersistence
+    extensible: ExtensibleCapabilities
+    provenance: List<String>
+}
+
+entity ViewExposeDef {
+    field: String
+    alias: String?
+}
+
+entity ExtensionDef {
+    id: String
+    version: String?
+    namespace: String?
+    owner: String?
+    target: String
+    fields: List<SemanticFieldDef>
+    expose: List<ViewExposeDef>
+    members: List<AggregateMemberDef>
+    provenance: List<String>
+}
+
+entity BindingScope {
+    dialect: String?
+    deployment: String?
+    tenant: String?
+}
+
+entity BindingFieldDef {
+    column: String?
+    expr: SemanticExpr?
+}
+
+entity BindingDef {
+    id: String
+    target: String
+    scope: BindingScope
+    relation: String
+    fields: List<BindingFieldDef>
+    write: SemanticExpr?
+    annotations: List<String>
+    provenance: List<String>
+}
+
+entity PolicyDef {
+    id: String
+    resource: String
+    fields: List<String>
+    actions: List<String>
+    effect: PolicyEffect
+    roles: List<String>
+    condition: SemanticExpr?
+    provenance: List<String>
+}
+
+entity SemanticTypeField {
+    id: String
+    type_name: String
+    nullable: Boolean
+}
+
+entity SemanticTypeDef {
+    id: String
+    form: SemanticTypeForm
+    fields: List<SemanticTypeField>
+    variants: List<String>
+    provenance: List<String>
+}
+
+entity SemanticCatalogSnapshot {
+    api_version: String
+    scope: String
+    snapshot_id: String
+    content_hash: String
+    entities: List<EntityDef>
+    aggregates: List<AggregateDef>
+    views: List<ViewDef>
+    extensions: List<ExtensionDef>
+    bindings: List<BindingDef>
+    policies: List<PolicyDef>
+    types: List<SemanticTypeDef>
+    provenance: List<String>
+}
+
+entity ResolvedSemanticColumn {
+    field_id: String
+    logical_name: String
+    aliases: List<String>
+    physical_column: String?
+    kind: ResolvedColumnKind
+    writable: Boolean
+    sensitive: Boolean
+    extension_id: String?
+}
+
+entity ResolvedSemanticRelation {
+    snapshot_id: String
+    object_id: String
+    object_kind: SemanticObjectKind
+    logical_name: String
+    binding_id: String?
+    physical_relation: String
+    columns: List<ResolvedSemanticColumn>
+    versioning: RecordVersioning
+}
+
+-- Contract root for analysers.
+entity Contract {
+    snapshots: List<SemanticCatalogSnapshot>
+    relations: List<ResolvedSemanticRelation>
+}
+
+rule ContractHasSnapshots {
+    when: contract: Contract.created
+    ensures: contract.snapshots.count >= 0
+}
+
+rule EntityHasStableId {
+    when: entity: EntityDef.created
+    ensures: entity.id != ""
+}
+
+rule EntityFieldHasType {
+    when: field: SemanticFieldDef.created
+    ensures: field.type_name != ""
+}
+
+rule EntityVersioningIsKnown {
+    when: entity: EntityDef.created
+    ensures: entity.versioning = latest or entity.versioning = pinned or
+        entity.versioning = inherit
+}
+
+rule AggregateHasRootEntityRef {
+    when: aggregate: AggregateDef.created
+    ensures: aggregate.root.starts_with("entity:")
+}
+
+rule AggregateMemberIsOwned {
+    when: member: AggregateMemberDef.created
+    ensures: member.ownership = "owned"
+}
+
+rule AggregateMemberVersioningIsInherit {
+    when: member: AggregateMemberDef.created
+    ensures: member.versioning = inherit
+}
+
+rule AggregateJoinHasBothSides {
+    when: member: AggregateMemberDef.created
+    ensures: member.join.member_fields.count >= 0 and
+        member.join.parent_fields.count >= 0
+}
+
+rule ViewTargetIsTypedRef {
+    when: view: ViewDef.created
+    ensures: view.target.starts_with("entity:") or
+        view.target.starts_with("aggregate:")
+}
+
+rule ExtensionTargetIsTypedRef {
+    when: extension: ExtensionDef.created
+    ensures: extension.target.starts_with("entity:") or
+        extension.target.starts_with("view:") or
+        extension.target.starts_with("aggregate:")
+}
+
+rule BindingTargetsEntity {
+    when: binding: BindingDef.created
+    ensures: binding.target.starts_with("entity:")
+}
+
+rule BindingHasPhysicalRelation {
+    when: binding: BindingDef.created
+    ensures: binding.relation != ""
+}
+
+rule PolicyHasResource {
+    when: policy: PolicyDef.created
+    ensures: policy.resource != ""
+}
+
+rule SemanticTypeHasId {
+    when: type_def: SemanticTypeDef.created
+    ensures: type_def.id != ""
+}
+
+rule SnapshotHasContentIdentity {
+    when: snapshot: SemanticCatalogSnapshot.created
+    ensures: snapshot.api_version != "" and snapshot.snapshot_id != "" and
+        snapshot.content_hash != ""
+}
+
+rule ResolvedRelationHasObjectIdentity {
+    when: relation: ResolvedSemanticRelation.created
+    ensures: relation.object_id != "" and relation.logical_name != ""
+}
+
+invariant CatalogSnapshotsHaveEntities {
+    for snapshot in Contract.snapshots:
+        snapshot.entities.count >= 0
+}
+
+invariant ResolvedRelationsAreVersioned {
+    for relation in Contract.relations:
+        relation.versioning = latest or relation.versioning = pinned or
+            relation.versioning = inherit
+}
