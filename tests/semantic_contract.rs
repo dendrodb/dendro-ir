@@ -494,3 +494,126 @@ fn resolved_relation_attaches_resource_policies() {
     assert_eq!(view.policies.len(), 1);
     assert_eq!(view.policies[0].id, "p.read");
 }
+
+#[test]
+fn pinned_record_version_validates_and_uses_current_policy_snapshot() {
+    let active = snapshot();
+    let mut historical = active.clone();
+    historical.snapshot_id = "snap_historical".into();
+    historical.content_hash = "hash_historical".into();
+    historical
+        .entities
+        .get_mut("sales.order")
+        .expect("entity")
+        .versioning = RecordVersioning::Pinned;
+    // Historical binding points at an old physical column.
+    historical
+        .bindings
+        .get_mut("prod.pg.sales_order")
+        .expect("binding")
+        .fields
+        .get_mut("order_no")
+        .expect("order_no")
+        .column = Some("legacy_order_number".into());
+    historical.policies.insert(
+        "p.legacy".into(),
+        PolicyDef {
+            id: "p.legacy".into(),
+            resource: "entity:sales.order".into(),
+            fields: Vec::new(),
+            actions: vec!["read".into()],
+            effect: PolicyEffect::Allow,
+            roles: Vec::new(),
+            condition: None,
+            extension_id: None,
+            provenance: Vec::new(),
+        },
+    );
+
+    let mut active_with_policy = active.clone();
+    active_with_policy.snapshot_id = "snap_current".into();
+    active_with_policy.content_hash = "hash_current".into();
+    active_with_policy.policies.insert(
+        "p.current".into(),
+        PolicyDef {
+            id: "p.current".into(),
+            resource: "entity:sales.order".into(),
+            fields: Vec::new(),
+            actions: vec!["read".into()],
+            effect: PolicyEffect::Allow,
+            roles: vec!["reader".into()],
+            condition: None,
+            extension_id: None,
+            provenance: Vec::new(),
+        },
+    );
+
+    struct HistoryProvider {
+        active: Arc<SemanticCatalogSnapshot>,
+        historical: Arc<SemanticCatalogSnapshot>,
+    }
+    impl SemanticProvider for HistoryProvider {
+        fn active_snapshot(
+            &self,
+        ) -> dendro_ir::meta::MetaResult<Option<Arc<SemanticCatalogSnapshot>>> {
+            Ok(Some(self.active.clone()))
+        }
+        fn snapshot(
+            &self,
+            snapshot_id: &str,
+        ) -> dendro_ir::meta::MetaResult<Option<Arc<SemanticCatalogSnapshot>>> {
+            if snapshot_id == self.active.snapshot_id {
+                Ok(Some(self.active.clone()))
+            } else if snapshot_id == self.historical.snapshot_id {
+                Ok(Some(self.historical.clone()))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    let provider = HistoryProvider {
+        active: Arc::new(active_with_policy),
+        historical: Arc::new(historical),
+    };
+    let version = PinnedRecordVersion::new(
+        "entity:sales.order",
+        "id=1",
+        "snap_historical",
+        "hash_historical",
+    )
+    .with_pinned_at("2026-01-01T00:00:00Z");
+    version.validate().expect("valid pin");
+    assert_eq!(provider.active_snapshot().unwrap().unwrap().record_versioning("entity:sales.order"), Some(RecordVersioning::Latest));
+    assert_eq!(provider.snapshot("snap_historical").unwrap().unwrap().record_versioning("entity:sales.order"), Some(RecordVersioning::Pinned));
+    let resolution = version.resolution();
+    assert_eq!(resolution.snapshot_id, "snap_historical");
+    assert!(resolution.current_policies_only);
+
+    let resolved = provider
+        .resolve_relation_at_snapshot("sales_order", Dialect::Pg, &version.snapshot_id)
+        .expect("pinned resolve")
+        .expect("entity resolves");
+    assert_eq!(resolved.snapshot_id, "snap_historical");
+    assert_eq!(
+        resolved
+            .column("order_no")
+            .and_then(|column| column.physical_column.as_deref()),
+        Some("legacy_order_number")
+    );
+    let policy_ids: Vec<&str> = resolved.policies.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(policy_ids, vec!["p.current"]);
+    assert!(!policy_ids.contains(&"p.legacy"));
+
+    let err = provider
+        .resolve_relation_at_snapshot("sales_order", Dialect::Pg, "snap_missing")
+        .expect_err("missing historical snapshot fails closed");
+    assert!(err.message.contains("not available"), "{err}");
+
+    let mut bad = version.clone();
+    bad.record_key.clear();
+    assert!(bad.validate().is_err());
+    let mut bad = version;
+    bad.object_id = "sales.order".into();
+    assert!(bad.validate().is_err());
+}

@@ -155,6 +155,47 @@ pub enum IndexMethod {
     Other { raw: String },
 }
 
+/// Trust/provenance class for a constraint or unique index fact used by
+/// optimizer rewrite gates.
+///
+/// Only `PhysicalEnforced` facts (introspected, local, enforced, validated,
+/// non-partial, column-only keys) may justify correctness-preserving rewrites
+/// such as DISTINCT elimination or unique-key LEFT JOIN elimination.
+/// `Inherited` facts come from parent/partition inheritance and are not
+/// independently trusted for rewrite; `Logical` covers declarations, file
+/// metadata, semantic hints, unverified/invalid/partial indexes and unknowns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConstraintProvenance {
+    PhysicalEnforced,
+    Inherited,
+    #[default]
+    Logical,
+}
+
+impl ConstraintProvenance {
+    /// Only physically enforced facts may authorize a correctness rewrite.
+    pub fn allows_rewrite(self) -> bool {
+        matches!(self, Self::PhysicalEnforced)
+    }
+}
+
+/// Explicit optimizer rewrite safety gate carrying provenance classification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RewriteProvenanceGate {
+    pub provenance: ConstraintProvenance,
+    pub allows_rewrite: bool,
+}
+
+impl RewriteProvenanceGate {
+    pub fn new(provenance: ConstraintProvenance) -> Self {
+        Self {
+            provenance,
+            allows_rewrite: provenance.allows_rewrite(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct IndexDef {
     pub name: String,
@@ -163,6 +204,9 @@ pub struct IndexDef {
     pub columns: Vec<String>,
     pub unique: bool,
     pub method: IndexMethod,
+    /// Provenance trust class; only `PhysicalEnforced` may authorize rewrites.
+    #[serde(default)]
+    pub provenance: ConstraintProvenance,
 }
 
 // ---------------------------------------------------------------------------
@@ -452,6 +496,9 @@ pub struct TableDef {
     pub constraints: TableConstraints,
     #[serde(default)]
     pub primary_key: Vec<String>,
+    /// Provenance trust class of the primary-key fact.
+    #[serde(default)]
+    pub primary_key_provenance: ConstraintProvenance,
     #[serde(default)]
     pub indexes: Vec<IndexDef>,
     #[serde(default)]
@@ -482,6 +529,9 @@ pub struct UniqueConstraint {
     #[serde(default)]
     pub name: Option<String>,
     pub columns: Vec<String>,
+    /// Provenance trust class; only `PhysicalEnforced` may authorize rewrites.
+    #[serde(default)]
+    pub provenance: ConstraintProvenance,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -509,6 +559,47 @@ impl TableDef {
             .iter()
             .position(|c| c.name == name)
             .map(|i| i as u32)
+    }
+
+    /// Rewrite-safe unique key column sets.  Logical declarations, file
+    /// metadata and inherited constraints are deliberately excluded.
+    pub fn rewrite_safe_unique_keys(&self) -> Vec<Vec<String>> {
+        let mut keys = Vec::new();
+        if !self.primary_key.is_empty() && self.primary_key_provenance.allows_rewrite() {
+            keys.push(self.primary_key.clone());
+        }
+        for constraint in &self.constraints.unique {
+            if !constraint.columns.is_empty() && constraint.provenance.allows_rewrite() {
+                keys.push(constraint.columns.clone());
+            }
+        }
+        for index in &self.indexes {
+            if index.unique
+                && index.provenance.allows_rewrite()
+                && !index.columns.is_empty()
+                && index.columns.iter().all(|column| !column.trim().is_empty())
+            {
+                keys.push(index.columns.clone());
+            }
+        }
+        keys.sort();
+        keys.dedup();
+        keys
+    }
+
+    /// True when any physically enforced unique key covers the supplied
+    /// columns (case-insensitive column matching).
+    pub fn has_rewrite_safe_unique_key(&self, columns: &[String]) -> bool {
+        if columns.is_empty() || columns.iter().any(|column| column.trim().is_empty()) {
+            return false;
+        }
+        self.rewrite_safe_unique_keys().iter().any(|key| {
+            key.iter().all(|key_column| {
+                columns
+                    .iter()
+                    .any(|column| column.eq_ignore_ascii_case(key_column))
+            })
+        })
     }
 }
 
@@ -1928,6 +2019,66 @@ impl RelationMetadata {
             .map(|i| i as u32)
     }
 
+    /// True when this relation carries at least one physical-introspection
+    /// source.  File/semantic overlays never qualify on their own.
+    pub fn has_physical_source(&self) -> bool {
+        self.sources
+            .iter()
+            .any(|source| source == "introspect" || source.starts_with("introspect:"))
+    }
+
+    fn constraint_is_inherited(constraint: &ConstraintMetadata) -> bool {
+        match &constraint.dialect {
+            Some(ConstraintDialectAttrs::Pg(attrs)) => {
+                attrs.is_local == Some(false) || attrs.inh_count.unwrap_or(0) > 0
+            }
+            _ => false,
+        }
+    }
+
+    /// Classify one rich constraint metadata record for rewrite safety.
+    pub fn constraint_provenance(
+        &self,
+        constraint: &ConstraintMetadata,
+    ) -> ConstraintProvenance {
+        if !self.has_physical_source() {
+            return ConstraintProvenance::Logical;
+        }
+        if Self::constraint_is_inherited(constraint) {
+            return ConstraintProvenance::Inherited;
+        }
+        if constraint.enforced == Some(true) && constraint.validated != Some(false) {
+            ConstraintProvenance::PhysicalEnforced
+        } else {
+            ConstraintProvenance::Logical
+        }
+    }
+
+    /// Classify one rich index metadata record for rewrite safety.
+    pub fn index_provenance(&self, index: &IndexMetadata) -> ConstraintProvenance {
+        if !self.has_physical_source() {
+            return ConstraintProvenance::Logical;
+        }
+        let key_columns: Vec<&IndexColumnMetadata> = index
+            .columns
+            .iter()
+            .filter(|column| !column.included)
+            .collect();
+        let column_only_keys = !key_columns.is_empty()
+            && key_columns.iter().all(|column| {
+                column
+                    .column
+                    .as_deref()
+                    .is_some_and(|name| !name.trim().is_empty())
+                    && column.expression.is_none()
+            });
+        if index.valid && index.ready && index.predicate.is_none() && column_only_keys {
+            ConstraintProvenance::PhysicalEnforced
+        } else {
+            ConstraintProvenance::Logical
+        }
+    }
+
     /// Convert to the compact `TableDef` consumed by existing validation and
     /// rewrite (DISTINCT/JOIN elimination etc.).
     pub fn to_table_def(&self, scope: Scope) -> TableDef {
@@ -1957,12 +2108,28 @@ impl RelationMetadata {
         let mut foreign_keys = Vec::new();
         let mut checks = Vec::new();
         let mut index_defs = Vec::new();
+        let mut primary_key_provenance = if self.has_physical_source()
+            && self
+                .columns
+                .iter()
+                .filter(|column| column.primary_key)
+                .count()
+                > 0
+        {
+            ConstraintProvenance::PhysicalEnforced
+        } else {
+            ConstraintProvenance::Logical
+        };
         for c in &self.constraints {
             match &c.kind {
                 ConstraintKind::Unique => unique.push(UniqueConstraint {
                     name: c.name.clone(),
                     columns: c.columns.clone(),
+                    provenance: self.constraint_provenance(c),
                 }),
+                ConstraintKind::PrimaryKey => {
+                    primary_key_provenance = self.constraint_provenance(c);
+                }
                 ConstraintKind::ForeignKey => {
                     if let Some(fk) = &c.referenced {
                         foreign_keys.push(ForeignKey {
@@ -2010,6 +2177,7 @@ impl RelationMetadata {
                 columns,
                 unique: idx.unique,
                 method: idx.method.clone(),
+                provenance: self.index_provenance(idx),
             });
         }
         let table_checks: Vec<CheckDef> = self
@@ -2034,6 +2202,7 @@ impl RelationMetadata {
                 checks,
             },
             primary_key: self.primary_key(),
+            primary_key_provenance,
             indexes: index_defs,
             value_types: Vec::new(),
             ext_fields: Vec::new(),
@@ -2936,6 +3105,7 @@ mod tests {
             }],
             constraints: TableConstraints::default(),
             primary_key: vec!["id".into()],
+            primary_key_provenance: ConstraintProvenance::Logical,
             indexes: vec![],
             value_types: vec![],
             ext_fields: vec![],

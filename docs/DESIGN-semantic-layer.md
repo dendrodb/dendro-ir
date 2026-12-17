@@ -420,7 +420,14 @@ pub enum RecordVersioning {
   之后开始的事务。
 - **版本载体**：根/聚合实例的逻辑版本标记由 Binding/Provider 决定物理承载（系统字段、
   旁路版本表、文档 envelope 等）；不要求修改所有既有业务表结构，也不把具体承载写进
-  Entity 语义。
+  Entity 语义。IR 契约 `PinnedRecordVersion { object_id, record_key, snapshot_id,
+  content_hash, pinned_at? }` 描述一条不可变 pin（`object_id` 为 `entity:<id>` 或
+  `aggregate:<id>`，缺字段/错误 typed ref fail-closed）；`RecordVersionCarrier` trait
+  （`pin_record`/`record_version`/`record_versions`/`unpin_record`）供引擎注入旁路
+  载体。读取 pinned 对象经 `SemanticProvider::resolve_relation_at_snapshot`：历史
+  快照提供结构/绑定，`PinnedResolution { object_id, snapshot_id,
+  current_policies_only: true }` 与 `resolve_relation_with_policy_snapshot` 强制附加
+  当前 active 快照策略；历史快照缺失必须 fail-closed。
 
 ### 5.3 激活与兼容性
 
@@ -667,7 +674,14 @@ write:
 - `indexHints` 是模型建议；默认不声明物理强制。物理索引是否存在、是否唯一，仍以
   `MetadataSnapshot` 和 Binding 链接为准。
 - 只有物理已强制/已验证的索引才能用于 DISTINCT/JOIN 消除等正确性改写；逻辑
-  `unique: true` hint 只可用于代价优化提示，不能改变结果正确性。
+  `unique: true` hint 只可用于代价优化提示，不能改变结果正确性。`meta::ConstraintProvenance`
+  分三档：`PhysicalEnforced`（introspect 来源、本地、enforced+validated、非 partial、
+  仅列键）/ `Inherited`（父表/分区继承的约束）/ `Logical`（文件/语义声明、未验证、
+  invalid/partial/表达式索引、未知）；`RewriteProvenanceGate` 仅允许
+  `PhysicalEnforced`，`RelationMetadata::{constraint_provenance,index_provenance}` 与
+  `TableDef::{rewrite_safe_unique_keys,has_rewrite_safe_unique_key}` 是统一门禁。
+  `RelationMetadata::to_table_def` 将 rich 元数据按上述规则降级分类，旧序列化缺省为
+  `Logical` 以 fail-closed。
 - `resolve_index_hints(snapshot, dialect, MetadataSnapshot)` 将 hint 字段经 binding 映射
   为物理列并匹配物理索引，返回 `IndexHintProvenance`（含匹配索引 origin/definition/
   relation sources/valid/ready 等物理 provenance）；`physical_unique_enforced` 仅在

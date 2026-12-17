@@ -36,11 +36,13 @@ fn table() -> TableDef {
         ],
         constraints: Default::default(),
         primary_key: vec!["id".to_string()],
+        primary_key_provenance: dendro_ir::meta::ConstraintProvenance::PhysicalEnforced,
         indexes: vec![IndexDef {
             name: "orders_customer_old".to_string(),
             columns: vec!["customer".to_string()],
             unique: false,
             method: IndexMethod::BTree,
+            provenance: dendro_ir::meta::ConstraintProvenance::Logical,
         }],
         value_types: vec![],
         ext_fields: vec![],

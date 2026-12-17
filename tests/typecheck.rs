@@ -149,6 +149,7 @@ fn table_constraints_round_trip() {
         unique: vec![UniqueConstraint {
             name: Some("orders_uq".to_string()),
             columns: vec!["tenant".to_string(), "id".to_string()],
+            provenance: dendro_ir::meta::ConstraintProvenance::Logical,
         }],
         foreign_keys: vec![ForeignKey {
             name: None,

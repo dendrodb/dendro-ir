@@ -37,6 +37,116 @@ pub enum RecordVersioning {
     Inherit,
 }
 
+/// Immutable snapshot binding carried for a pinned logical record or
+/// aggregate instance.
+///
+/// The carrier is a provider/binding concern (sidecar version table, envelope
+/// or system field); it is never part of the entity's physical table schema.
+/// `object_id` is `entity:<id>` for a pinned independent/root entity or
+/// `aggregate:<id>` for a pinned aggregate instance.  `record_key` is the
+/// canonical serialized key of that logical record/root instance; owned
+/// `inherit` members resolve the aggregate root's version carrier instead of
+/// carrying an independent pin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedRecordVersion {
+    pub object_id: String,
+    pub record_key: String,
+    pub snapshot_id: String,
+    #[serde(default)]
+    pub content_hash: String,
+    #[serde(default)]
+    pub pinned_at: Option<String>,
+}
+
+impl PinnedRecordVersion {
+    pub fn new(
+        object_id: impl Into<String>,
+        record_key: impl Into<String>,
+        snapshot_id: impl Into<String>,
+        content_hash: impl Into<String>,
+    ) -> Self {
+        Self {
+            object_id: object_id.into(),
+            record_key: record_key.into(),
+            snapshot_id: snapshot_id.into(),
+            content_hash: content_hash.into(),
+            pinned_at: None,
+        }
+    }
+
+    pub fn with_pinned_at(mut self, pinned_at: impl Into<String>) -> Self {
+        self.pinned_at = Some(pinned_at.into());
+        self
+    }
+
+    /// Resolution metadata for a pinned object read: structure comes from
+    /// the pinned snapshot while policies always come from the current active
+    /// snapshot.
+    pub fn resolution(&self) -> PinnedResolution {
+        PinnedResolution {
+            object_id: self.object_id.clone(),
+            snapshot_id: self.snapshot_id.clone(),
+            current_policies_only: true,
+        }
+    }
+
+    /// Validate structural identity and typed object reference.  A record pin
+    /// without complete identity is rejected instead of being interpreted as
+    /// an active/latest record.
+    pub fn validate(&self) -> MetaResult<()> {
+        if self.object_id.trim().is_empty()
+            || (self.object_id != self.object_id.trim())
+            || !(self.object_id.starts_with("entity:")
+                || self.object_id.starts_with("aggregate:"))
+        {
+            return Err(MetaError::new(format!(
+                "pinned record object_id `{}` must be a non-empty entity:<id> or aggregate:<id> reference",
+                self.object_id
+            )));
+        }
+        if self.record_key.trim().is_empty() {
+            return Err(MetaError::new(
+                "pinned record_key must be non-empty",
+            ));
+        }
+        if self.snapshot_id.trim().is_empty() || self.content_hash.trim().is_empty() {
+            return Err(MetaError::new(format!(
+                "pinned record for `{}` requires snapshot_id and content_hash",
+                self.object_id
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Resolution mode attached to every pinned read: only current policies apply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedResolution {
+    pub object_id: String,
+    pub snapshot_id: String,
+    pub current_policies_only: bool,
+}
+
+/// Storage contract for pinned record/aggregate version carriers.  The
+/// carrier is injected independently from the physical table schema and the
+/// semantic provider; `SemanticProvider::snapshot` resolves the immutable
+/// snapshot referenced by a stored version.
+pub trait RecordVersionCarrier: Send + Sync {
+    fn pin_record(&self, version: &PinnedRecordVersion) -> MetaResult<()>;
+
+    fn record_version(
+        &self,
+        object_id: &str,
+        record_key: &str,
+    ) -> MetaResult<Option<PinnedRecordVersion>>;
+
+    /// List all pinned versions for one object id, sorted by record key.
+    fn record_versions(&self, object_id: &str) -> MetaResult<Vec<PinnedRecordVersion>>;
+
+    /// Remove one pin; returns whether a record was removed.
+    fn unpin_record(&self, object_id: &str, record_key: &str) -> MetaResult<bool>;
+}
+
 /// Capabilities a semantic target exposes to extensions (default closed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -1390,6 +1500,69 @@ impl SemanticCatalogSnapshot {
         }
         Ok(None)
     }
+
+    /// Resolve structure and bindings from this snapshot while attaching
+    /// policies from `policy_snapshot` (the active/current snapshot).
+    ///
+    /// Pinned records are interpreted with their write-time snapshot's
+    /// structure, but authorization always comes from the current snapshot:
+    /// historical policy records can never relax or bypass current policies.
+    pub fn resolve_relation_with_policy_snapshot(
+        &self,
+        name: &str,
+        dialect: Dialect,
+        policy_snapshot: &SemanticCatalogSnapshot,
+    ) -> MetaResult<Option<ResolvedSemanticRelation>> {
+        let Some(mut resolved) = self.resolve_relation(name, dialect)? else {
+            return Ok(None);
+        };
+        let mut resources = BTreeSet::new();
+        match resolved.object_kind {
+            SemanticObjectKind::Entity => {
+                resources.insert(resolved.object_id.clone());
+                for aggregate in self.aggregates.values() {
+                    if aggregate.root == resolved.object_id {
+                        resources.insert(aggregate.aggregate_ref());
+                    }
+                }
+            }
+            SemanticObjectKind::View => {
+                let view_id = resolved
+                    .object_id
+                    .strip_prefix("view:")
+                    .unwrap_or(&resolved.logical_name);
+                if let Some(view) = self.views.get(view_id) {
+                    resources.insert(view.view_ref());
+                    if let Some(entity) = self.entity(&view.target) {
+                        resources.insert(entity.entity_ref());
+                    } else if let Some(aggregate) = self.aggregate(&view.target) {
+                        resources.insert(aggregate.aggregate_ref());
+                        if let Some(root) = self.entity(&aggregate.root) {
+                            resources.insert(root.entity_ref());
+                        }
+                    } else {
+                        resources.insert(view.target.clone());
+                    }
+                }
+            }
+        }
+        resolved.policies = policy_snapshot.policies_for_resources(&resources);
+        Ok(Some(resolved))
+    }
+
+    /// Versioning policy for a pinned carrier object reference.
+    pub fn record_versioning(&self, object_id: &str) -> Option<RecordVersioning> {
+        if let Some(entity_id) = object_id.strip_prefix("entity:") {
+            return self.entities.get(entity_id).map(|entity| entity.versioning);
+        }
+        if let Some(aggregate_id) = object_id.strip_prefix("aggregate:") {
+            let aggregate = self.aggregates.get(aggregate_id)?;
+            return self
+                .entity(&aggregate.root)
+                .map(|entity| entity.versioning);
+        }
+        None
+    }
 }
 
 /// Extra semantic metadata provider.  Storage is not assumed to be the
@@ -1418,6 +1591,32 @@ pub trait SemanticProvider: Send + Sync {
         match self.active_snapshot()? {
             Some(snapshot) => snapshot.resolve_relation(name, dialect),
             None => Ok(None),
+        }
+    }
+
+    /// Resolve a logical relation for a pinned record against its immutable
+    /// write-time snapshot.  Current active snapshot policies are attached
+    /// when available; a missing historical snapshot fails closed.
+    fn resolve_relation_at_snapshot(
+        &self,
+        name: &str,
+        dialect: Dialect,
+        snapshot_id: &str,
+    ) -> MetaResult<Option<ResolvedSemanticRelation>> {
+        if snapshot_id.trim().is_empty() {
+            return Err(MetaError::new(
+                "pinned semantic resolution requires a non-empty snapshot_id",
+            ));
+        }
+        let Some(historical) = self.snapshot(snapshot_id)? else {
+            return Err(MetaError::new(format!(
+                "pinned semantic snapshot `{snapshot_id}` is not available"
+            )));
+        };
+        match self.active_snapshot()? {
+            Some(current) if current.snapshot_id != historical.snapshot_id => historical
+                .resolve_relation_with_policy_snapshot(name, dialect, &current),
+            _ => historical.resolve_relation(name, dialect),
         }
     }
 

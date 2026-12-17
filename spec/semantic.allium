@@ -12,6 +12,7 @@
 
 value RecordVersioning { kind: latest | pinned | inherit }
 
+
 value MemberRole { kind: child | extension | detail }
 
 value Cardinality { kind: one | many }
@@ -264,6 +265,20 @@ entity SemanticAccessContext {
     principal: String?
 }
 
+entity PinnedRecordVersion {
+    object_id: String
+    record_key: String
+    snapshot_id: String
+    content_hash: String
+    pinned_at: String?
+}
+
+entity PinnedResolution {
+    object_id: String
+    snapshot_id: String
+    current_policies_only: Boolean
+}
+
 -- Contract root for analysers.
 entity Contract {
     snapshots: List<SemanticCatalogSnapshot>
@@ -274,6 +289,20 @@ entity Contract {
 rule AccessContextHasRoles {
     when: access: SemanticAccessContext.created
     ensures: access.roles.count >= 0
+}
+
+rule PinnedVersionCarriesTypedObjectAndSnapshot {
+    when: version: PinnedRecordVersion.created
+    ensures: (version.object_id.starts_with("entity:") or
+        version.object_id.starts_with("aggregate:")) and
+        version.record_key != "" and version.snapshot_id != "" and
+        version.content_hash != ""
+}
+
+rule PinnedResolutionUsesCurrentPolicies {
+    when: resolution: PinnedResolution.created
+    ensures: resolution.current_policies_only = true and
+        resolution.object_id != "" and resolution.snapshot_id != ""
 }
 
 rule ResolvedRelationPoliciesAreBounded {

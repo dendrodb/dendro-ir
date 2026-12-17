@@ -314,8 +314,21 @@ entity ColumnStats {
     buckets: List<HistogramBucket>
 }
 
+value ConstraintProvenance { kind: physical_enforced | inherited | logical }
+
+entity RewriteProvenanceGate {
+    provenance: ConstraintProvenance
+    allows_rewrite: Boolean
+}
+
+rule RewriteGateAllowsOnlyPhysicalEnforced {
+    when: gate: RewriteProvenanceGate.created
+    ensures: gate.allows_rewrite = false or gate.provenance = physical_enforced
+}
+
 entity UniqueConstraint {
     columns: List<String>
+    provenance: ConstraintProvenance
 }
 
 entity ForeignKey {
@@ -334,9 +347,26 @@ entity TableConstraints {
     checks: List<CheckConstraint>
 }
 
+entity IndexDef {
+    name: String
+    columns: List<String>
+    unique: Boolean
+    provenance: ConstraintProvenance
+}
+
 entity TableDef {
     name: String
     constraints: TableConstraints
+    primary_key: List<String>
+    primary_key_provenance: ConstraintProvenance
+    indexes: List<IndexDef>
+}
+
+rule TableDefinitionProvenanceIsKnown {
+    when: table: TableDef.created
+    ensures: table.primary_key_provenance = physical_enforced or
+        table.primary_key_provenance = inherited or
+        table.primary_key_provenance = logical
 }
 
 entity SchemaChange {

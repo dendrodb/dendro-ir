@@ -27,6 +27,7 @@ fn table() -> TableDef {
         ],
         constraints: Default::default(),
         primary_key: vec!["id".to_string()],
+        primary_key_provenance: dendro_ir::meta::ConstraintProvenance::PhysicalEnforced,
         indexes: vec![],
         value_types: vec![],
         ext_fields: vec![],
@@ -102,6 +103,7 @@ fn primary_key_and_indexed_columns_cannot_be_dropped() {
         columns: vec!["name".to_string()],
         unique: false,
         method: IndexMethod::BTree,
+        provenance: dendro_ir::meta::ConstraintProvenance::Logical,
     });
     let error = apply_schema_change(
         &indexed,
@@ -219,6 +221,7 @@ fn ddl_statements_apply_to_the_catalog() {
         columns: vec!["name".to_string()],
         unique: false,
         method: IndexMethod::BTree,
+        provenance: dendro_ir::meta::ConstraintProvenance::Logical,
     };
     apply_ddl(
         &mut catalog,
@@ -336,6 +339,7 @@ fn ddl_merges_disjoint_changes_and_conflicts_on_divergence() {
         columns: vec!["name".to_string()],
         unique: false,
         method: IndexMethod::BTree,
+        provenance: dendro_ir::meta::ConstraintProvenance::Logical,
     };
     let create_index = DdlStatement::CreateIndex {
         table: TableName::simple("orders"),
