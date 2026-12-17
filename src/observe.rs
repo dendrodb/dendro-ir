@@ -275,11 +275,11 @@ pub trait ObservabilityProvider: Send + Sync {
     /// a current row count and relative threshold.
     fn stats_stale(&self, name: &ObjectName, current_rows: u64, threshold: f64) -> bool {
         if let Some(obs) = self.relation(name) {
-            if let Some(freshness) = obs.stats_freshness {
-                return freshness.stale();
-            }
             if let Some(estimated) = obs.estimated_rows {
                 return StatsFreshness::new(estimated, current_rows, threshold).stale();
+            }
+            if let Some(freshness) = obs.stats_freshness {
+                return freshness.stale();
             }
         }
         false
