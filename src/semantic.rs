@@ -542,6 +542,134 @@ impl BindingDef {
     }
 }
 
+/// Declarative output masking for field reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FieldMaskDef {
+    Redact {
+        #[serde(default)]
+        replacement: Option<String>,
+    },
+    Partial {
+        #[serde(default)]
+        keep_prefix: usize,
+        #[serde(default)]
+        keep_suffix: usize,
+        #[serde(default)]
+        replacement: Option<String>,
+    },
+}
+
+impl FieldMaskDef {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Redact { .. } => "redact",
+            Self::Partial { .. } => "partial",
+        }
+    }
+
+    pub fn default_replacement(&self) -> &str {
+        match self {
+            Self::Redact { replacement } => replacement.as_deref().unwrap_or("***"),
+            Self::Partial { replacement, .. } => replacement.as_deref().unwrap_or("*"),
+        }
+    }
+}
+
+/// Policy enforcement lane for row-level policies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RlsLane {
+    /// Portable semantic `std.filter` lowering in dendro-parse.
+    SemanticFilter,
+    /// Database-native row-level security (requires native capability attestation).
+    NativeRls,
+}
+
+/// Per-dialect native RLS capability matrix row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RlsLaneCapability {
+    pub dialect: Dialect,
+    pub native_row_security: bool,
+    pub native_column_privileges: bool,
+    pub semantic_filter: bool,
+    pub default_lane: RlsLane,
+}
+
+/// Dialect RLS lane matrix.  PostgreSQL is the only target with native row
+/// security; all dialects support portable semantic filtering.
+pub fn rls_lane_matrix() -> Vec<RlsLaneCapability> {
+    vec![
+        RlsLaneCapability {
+            dialect: Dialect::Pg,
+            native_row_security: true,
+            native_column_privileges: true,
+            semantic_filter: true,
+            default_lane: RlsLane::SemanticFilter,
+        },
+        RlsLaneCapability {
+            dialect: Dialect::Mysql,
+            native_row_security: false,
+            native_column_privileges: true,
+            semantic_filter: true,
+            default_lane: RlsLane::SemanticFilter,
+        },
+        RlsLaneCapability {
+            dialect: Dialect::Sqlite,
+            native_row_security: false,
+            native_column_privileges: false,
+            semantic_filter: true,
+            default_lane: RlsLane::SemanticFilter,
+        },
+        RlsLaneCapability {
+            dialect: Dialect::Duckdb,
+            native_row_security: false,
+            native_column_privileges: false,
+            semantic_filter: true,
+            default_lane: RlsLane::SemanticFilter,
+        },
+    ]
+}
+
+/// Resolve the effective policy lane with fail-closed native attestation.
+pub fn resolve_rls_lane(
+    dialect: Dialect,
+    requested: Option<RlsLane>,
+    native_attested: bool,
+) -> MetaResult<RlsLane> {
+    let capability = rls_lane_matrix()
+        .into_iter()
+        .find(|capability| capability.dialect == dialect)
+        .ok_or_else(|| MetaError::new(format!("no RLS capability row for dialect {}", dialect.name())))?;
+    let lane = requested.unwrap_or(capability.default_lane);
+    match lane {
+        RlsLane::SemanticFilter if capability.semantic_filter => Ok(RlsLane::SemanticFilter),
+        RlsLane::SemanticFilter => Err(MetaError::new(format!(
+            "semantic row-filter lane is unsupported for dialect {}",
+            dialect.name()
+        ))),
+        RlsLane::NativeRls if capability.native_row_security && native_attested => {
+            Ok(RlsLane::NativeRls)
+        }
+        RlsLane::NativeRls if !capability.native_row_security => Err(MetaError::new(format!(
+            "native RLS lane is unsupported for dialect {}",
+            dialect.name()
+        ))),
+        RlsLane::NativeRls => Err(MetaError::new(format!(
+            "native RLS lane for dialect {} requires explicit database-native enforcement attestation",
+            dialect.name()
+        ))),
+    }
+}
+
+/// One applied field mask recorded for runtime/emission provenance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldMaskApplication {
+    pub field_id: String,
+    pub policy_id: String,
+    pub kind: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PolicyEffect {
@@ -565,6 +693,12 @@ pub struct PolicyDef {
     pub roles: Vec<String>,
     #[serde(default)]
     pub condition: Option<SemanticExpr>,
+    /// Optional read-output masking rule (only on allow read policies).
+    #[serde(default)]
+    pub mask: Option<FieldMaskDef>,
+    /// Optional row-policy enforcement lane; defaults to semantic_filter.
+    #[serde(default)]
+    pub lane: Option<RlsLane>,
     /// Owning extension id when this policy was declared inside an Extension
     /// extension policy block (restricted to that extension's own fields).
     #[serde(default)]
@@ -677,6 +811,8 @@ pub struct DraftViewRow {
     pub aggregate_id: String,
     pub record_key: String,
     pub values: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub masks: Vec<FieldMaskApplication>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

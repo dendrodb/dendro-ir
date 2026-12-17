@@ -463,6 +463,8 @@ fn resolved_relation_attaches_resource_policies() {
                     { "op": "literal", "value": "x" }
                 ]
             }))),
+            mask: None,
+            lane: None,
             extension_id: None,
             provenance: Vec::new(),
         },
@@ -525,6 +527,8 @@ fn pinned_record_version_validates_and_uses_current_policy_snapshot() {
             effect: PolicyEffect::Allow,
             roles: Vec::new(),
             condition: None,
+            mask: None,
+            lane: None,
             extension_id: None,
             provenance: Vec::new(),
         },
@@ -543,6 +547,8 @@ fn pinned_record_version_validates_and_uses_current_policy_snapshot() {
             effect: PolicyEffect::Allow,
             roles: vec!["reader".into()],
             condition: None,
+            mask: None,
+            lane: None,
             extension_id: None,
             provenance: Vec::new(),
         },
@@ -968,4 +974,41 @@ fn package_contract_and_extension_table_binding_resolution() {
     snap.actions.insert(action.id.clone(), action);
     assert_eq!(snap.rule("rule:acme.esg.rule").unwrap().severity, RuleSeverity::Error);
     assert_eq!(snap.action("action:acme.esg.action").unwrap().effect.kind(), "emit_event");
+}
+
+#[test]
+fn field_mask_and_rls_lane_matrix_contract() {
+    let redact = FieldMaskDef::Redact {
+        replacement: Some("***".into()),
+    };
+    assert_eq!(redact.kind(), "redact");
+    assert_eq!(redact.default_replacement(), "***");
+    let partial = FieldMaskDef::Partial {
+        keep_prefix: 2,
+        keep_suffix: 2,
+        replacement: None,
+    };
+    assert_eq!(partial.kind(), "partial");
+    assert_eq!(partial.default_replacement(), "*");
+
+    let matrix = rls_lane_matrix();
+    assert_eq!(matrix.len(), 4);
+    let pg = matrix.iter().find(|row| row.dialect == Dialect::Pg).unwrap();
+    assert!(pg.native_row_security && pg.native_column_privileges && pg.semantic_filter);
+    for dialect in [Dialect::Mysql, Dialect::Sqlite, Dialect::Duckdb] {
+        let row = matrix.iter().find(|row| row.dialect == dialect).unwrap();
+        assert!(!row.native_row_security);
+        assert!(row.semantic_filter);
+        assert_eq!(row.default_lane, RlsLane::SemanticFilter);
+        assert!(resolve_rls_lane(dialect, Some(RlsLane::NativeRls), true).is_err());
+    }
+    assert_eq!(
+        resolve_rls_lane(Dialect::Pg, None, false).unwrap(),
+        RlsLane::SemanticFilter
+    );
+    assert_eq!(
+        resolve_rls_lane(Dialect::Pg, Some(RlsLane::NativeRls), true).unwrap(),
+        RlsLane::NativeRls
+    );
+    assert!(resolve_rls_lane(Dialect::Pg, Some(RlsLane::NativeRls), false).is_err());
 }

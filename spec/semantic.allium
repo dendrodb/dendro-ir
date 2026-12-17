@@ -175,6 +175,29 @@ entity BindingDef {
     provenance: List<String>
 }
 
+value RlsLane { kind: semantic_filter | native_rls }
+
+entity FieldMaskDef {
+    kind: String
+    replacement: String?
+    keep_prefix: Integer
+    keep_suffix: Integer
+}
+
+entity FieldMaskApplication {
+    field_id: String
+    policy_id: String
+    kind: String
+}
+
+entity RlsLaneCapability {
+    dialect: String
+    native_row_security: Boolean
+    native_column_privileges: Boolean
+    semantic_filter: Boolean
+    default_lane: RlsLane
+}
+
 entity PolicyDef {
     id: String
     resource: String
@@ -183,6 +206,8 @@ entity PolicyDef {
     effect: PolicyEffect
     roles: List<String>
     condition: SemanticExpr?
+    mask: FieldMaskDef?
+    lane: RlsLane?
     extension_id: String?
     provenance: List<String>
 }
@@ -212,6 +237,9 @@ entity SemanticCatalogSnapshot {
     extensions: List<ExtensionDef>
     bindings: List<BindingDef>
     policies: List<PolicyDef>
+    mask_defs: List<FieldMaskDef>
+    mask_applications: List<FieldMaskApplication>
+    rls_capabilities: List<RlsLaneCapability>
     types: List<SemanticTypeDef>
     provenance: List<String>
 }
@@ -485,6 +513,25 @@ rule ExtensionTableHasId {
 rule ResolvedExtensionTableHasIdentity {
     when: table: ResolvedExtensionTable.created
     ensures: table.id != "" and table.columns.count >= 0
+}
+
+rule FieldMaskDefIsRedactOrPartial {
+    when: mask: FieldMaskDef.created
+    ensures: (mask.kind = "redact" or mask.kind = "partial") and
+        mask.keep_prefix >= 0 and mask.keep_suffix >= 0
+}
+
+rule MaskApplicationHasIdentity {
+    when: application: FieldMaskApplication.created
+    ensures: application.field_id != "" and application.policy_id != "" and
+        application.kind != ""
+}
+
+rule RlsCapabilityMatrixIsExplicit {
+    when: capability: RlsLaneCapability.created
+    ensures: capability.dialect != "" and
+        (capability.default_lane = semantic_filter or
+         capability.default_lane = native_rls)
 }
 
 rule DmlDecisionHasTargetAndKind {

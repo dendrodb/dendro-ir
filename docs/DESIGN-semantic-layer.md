@@ -808,6 +808,19 @@ members:
   运行时 `PackageRuntime` 求值；扩展包字段/视图仍由 Extension/View 声明表达并由
   Package 引用分组与版本化。
 
+- 字段脱敏/掩码：`PolicyDef.mask: Option<FieldMaskDef>`（`redact{replacement?}` 或
+  `partial{keep_prefix,keep_suffix,replacement?}`）仅附着于 allow read 字段策略；
+  `FieldMaskApplication { field_id, policy_id, kind }` 记录实际应用 provenance，掩码在
+  读投影/BO View 输出执行，不改变 WHERE/行过滤条件语义；`DraftViewRow.masks` 返回
+  掩码应用列表。
+- RLS 车道矩阵：`rls_lane_matrix()` 给出每方言 `RlsLaneCapability { dialect,
+  native_row_security, native_column_privileges, semantic_filter, default_lane }`：
+  PG 为唯一 `native_row_security=true`，MySQL 支持列权限，SQLite/DuckDB 仅语义过滤；
+  `PolicyDef.lane: Option<RlsLane>`（`semantic_filter|native_rls`）经
+  `resolve_rls_lane(dialect, requested, native_attested)` 解析，native 车道必须显式
+  `native_attested=true` 且方言支持，否则 fail-closed 回退/报错，不静默假装已由数据库
+  执行。
+
 ## 8. Policy 与字段/行权限
 
 Policy 是语义快照的一部分，文本声明必须以稳定 ID 和显式作用域表示；条件表达式使用
