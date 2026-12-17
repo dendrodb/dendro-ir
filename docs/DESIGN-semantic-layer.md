@@ -174,7 +174,10 @@ View 是查询和 API 可见的语义对象：
     `uuid`、`date`、`time`、`timestamp`、`binary`、`json` 等；
   - `enum(a,b,...)` 或 `ref` 到 `Type` 声明；
   - 复合类型：`ref` 到一个 `form: struct` 的 `Type`（如 `Money`、`Address`），拥有
-    稳定子字段 ID；逻辑上一个字段，物理展开由 Binding 负责；
+    稳定子字段 ID；逻辑上一个字段，物理展开由 Binding 负责；字段类型必须是内置
+    逻辑类型、已声明 Type 或 `type:<id>`，Type 成员引用需解析且无环；复合字段可经
+    Binding JSON 列/`column + jsonPath` 存储并以 `member` 表达式读取标量成员
+    （lowering 合并为一次 JSON 路径提取；多列物理展开与嵌套 struct 成员仍为后续）；
   - 关联/引用类型必须显式声明，不把物理外键当作类型语义。
 - `kind: Type` 的声明示例：
 
@@ -846,8 +849,8 @@ breaking 时返回 `semantic_compat` 拒绝激活（候选快照仍可 `activate
 
 ## 11. 非目标与后续工作
 
-- 表达式集合扩展：View `count/collection` 聚合展开、复合类型/字段组构造、复杂 JSON
-  key 路径、扩展表 join 的通用关系计划 lowering；
+- 表达式集合扩展：View `count/collection` 聚合展开、复合类型多列/嵌套成员物理展开、
+  复杂 JSON key 路径、扩展表 join 的通用关系计划 lowering；
 - 完整资源权限/行过滤与数据库原生 RLS/字段脱敏的 lowering 下推矩阵；
 - breaking-change 的显式 upcast/migration 执行器（`build_migration_plan` 计划生成与
   诊断已实现，不执行 DDL/DML）；
