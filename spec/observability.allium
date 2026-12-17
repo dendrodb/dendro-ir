@@ -181,56 +181,40 @@ rule ContractTracksRuntimeObservations {
     ensures: contract.relations.count >= 0
 }
 
+-- Representative namespaced runtime features/settings (source-aligned):
+--   "pg.seq_scan", "pg.n_tup_hot_upd", "pg.search_path",
+--   "mysql.table_io_waits", "mysql.sql_mode", "sqlite.query_only",
+--   "duckdb.estimated_size", "duckdb.enable_profiling".
 rule ObservationFeatureUsesNamespacePrefix {
     when: feature: ObservabilityFeature.created
-    ensures: feature.qualified_name in {
-        "pg.seq_scan", "pg.seq_tup_read", "pg.idx_scan", "pg.idx_tup_fetch",
-        "pg.n_tup_ins", "pg.n_tup_upd", "pg.n_tup_del", "pg.n_tup_hot_upd",
-        "pg.n_live_tup", "pg.n_dead_tup", "pg.last_vacuum", "pg.last_autovacuum",
-        "pg.last_analyze", "pg.last_autoanalyze", "pg.stats_reset",
-        "pg.idx_tup_read", "pg.idx_tup_fetch", "pg.query_feedback",
-        "mysql.table_io_waits", "mysql.index_io_waits", "mysql.explain_analyze",
-        "mysql.histogram_json",
-        "sqlite.query_plan", "sqlite.explain", "sqlite.stat1",
-        "duckdb.estimated_size", "duckdb.explain_analyze"
-    }
+    ensures: (feature.namespace = pg and feature.qualified_name.starts_with("pg.")) or
+        (feature.namespace = mysql and feature.qualified_name.starts_with("mysql.")) or
+        (feature.namespace = sqlite and feature.qualified_name.starts_with("sqlite.")) or
+        (feature.namespace = duckdb and feature.qualified_name.starts_with("duckdb."))
 }
 
 rule PgObservabilityFeaturesUsePgPrefix {
     when: feature: ObservabilityFeature.created
     requires: feature.namespace = pg
-    ensures: feature.qualified_name in {
-        "pg.seq_scan", "pg.seq_tup_read", "pg.idx_scan", "pg.idx_tup_fetch",
-        "pg.n_tup_ins", "pg.n_tup_upd", "pg.n_tup_del", "pg.n_tup_hot_upd",
-        "pg.n_live_tup", "pg.n_dead_tup", "pg.last_vacuum", "pg.last_autovacuum",
-        "pg.last_analyze", "pg.last_autoanalyze", "pg.stats_reset",
-        "pg.idx_tup_read", "pg.idx_tup_fetch", "pg.query_feedback"
-    }
+    ensures: feature.qualified_name.starts_with("pg.") and feature.qualified_name != "pg."
 }
 
 rule MysqlObservabilityFeaturesUseMysqlPrefix {
     when: feature: ObservabilityFeature.created
     requires: feature.namespace = mysql
-    ensures: feature.qualified_name in {
-        "mysql.table_io_waits", "mysql.index_io_waits", "mysql.explain_analyze",
-        "mysql.histogram_json"
-    }
+    ensures: feature.qualified_name.starts_with("mysql.") and feature.qualified_name != "mysql."
 }
 
 rule SqliteObservabilityFeaturesUseSqlitePrefix {
     when: feature: ObservabilityFeature.created
     requires: feature.namespace = sqlite
-    ensures: feature.qualified_name in {
-        "sqlite.query_plan", "sqlite.explain", "sqlite.stat1"
-    }
+    ensures: feature.qualified_name.starts_with("sqlite.") and feature.qualified_name != "sqlite."
 }
 
 rule DuckdbObservabilityFeaturesUseDuckdbPrefix {
     when: feature: ObservabilityFeature.created
     requires: feature.namespace = duckdb
-    ensures: feature.qualified_name in {
-        "duckdb.estimated_size", "duckdb.explain_analyze"
-    }
+    ensures: feature.qualified_name.starts_with("duckdb.") and feature.qualified_name != "duckdb."
 }
 
 rule ObservabilityFeatureRecordsSourceSymbol {
@@ -240,28 +224,34 @@ rule ObservabilityFeatureRecordsSourceSymbol {
 
 rule SettingsUseNamespacePrefix {
     when: setting: ObservabilitySetting.created
-    ensures: setting.qualified_key in {
-        "pg.search_path", "pg.work_mem", "pg.timezone",
-        "mysql.sql_mode", "mysql.time_zone",
-        "sqlite.query_only", "sqlite.foreign_keys",
-        "duckdb.timezone", "duckdb.threads"
-    }
+    ensures: (setting.namespace = pg and setting.qualified_key.starts_with("pg.")) or
+        (setting.namespace = mysql and setting.qualified_key.starts_with("mysql.")) or
+        (setting.namespace = sqlite and setting.qualified_key.starts_with("sqlite.")) or
+        (setting.namespace = duckdb and setting.qualified_key.starts_with("duckdb."))
 }
 
 rule PgSettingsUsePgPrefix {
     when: setting: ObservabilitySetting.created
     requires: setting.namespace = pg
-    ensures: setting.qualified_key in {
-        "pg.search_path", "pg.work_mem", "pg.timezone"
-    }
+    ensures: setting.qualified_key.starts_with("pg.") and setting.qualified_key != "pg."
 }
 
 rule MysqlSettingsUseMysqlPrefix {
     when: setting: ObservabilitySetting.created
     requires: setting.namespace = mysql
-    ensures: setting.qualified_key in {
-        "mysql.sql_mode", "mysql.time_zone"
-    }
+    ensures: setting.qualified_key.starts_with("mysql.") and setting.qualified_key != "mysql."
+}
+
+rule SqliteSettingsUseSqlitePrefix {
+    when: setting: ObservabilitySetting.created
+    requires: setting.namespace = sqlite
+    ensures: setting.qualified_key.starts_with("sqlite.") and setting.qualified_key != "sqlite."
+}
+
+rule DuckdbSettingsUseDuckdbPrefix {
+    when: setting: ObservabilitySetting.created
+    requires: setting.namespace = duckdb
+    ensures: setting.qualified_key.starts_with("duckdb.") and setting.qualified_key != "duckdb."
 }
 
 invariant RewriteContextEpochsAreNonNegative {

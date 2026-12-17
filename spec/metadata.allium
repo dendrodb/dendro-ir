@@ -376,120 +376,41 @@ rule ContractHasSnapshots {
     ensures: contract.snapshots.count >= 0
 }
 
+-- Prefix rule for all dialect-owned metadata features.  Representative
+-- namespaced keys (source-aligned with PG/MySQL/SQLite/DuckDB catalogs):
+--   "pg.reloptions", "pg.attstorage", "pg.is_clustered", "pg.nulls_not_distinct",
+--   "mysql.engine", "mysql.character_octet_length", "mysql.is_visible",
+--   "mysql.histogram_json", "sqlite.without_rowid", "duckdb.estimated_size".
 rule FeatureHasNamespacePrefix {
     when: feature: DialectFeature.created
-    ensures: feature.qualified_name in {
-        "pg.reloptions", "pg.replica_identity", "pg.is_partition",
-        "pg.row_security_enabled", "pg.force_row_security", "pg.is_populated",
-        "pg.has_index", "pg.is_shared", "pg.has_triggers", "pg.has_subclass",
-        "pg.all_visible", "pg.natts", "pg.checks",
-        "pg.attgenerated_code", "pg.attidentity_code", "pg.attstorage",
-        "pg.attcompression", "pg.attstattarget", "pg.attndims", "pg.attbyval",
-        "pg.attalign", "pg.attlen", "pg.atttypmod", "pg.atthasmissing",
-        "pg.attislocal", "pg.attinhcount", "pg.attoptions", "pg.attfdwoptions",
-        "pg.key_count", "pg.is_clustered", "pg.is_replident", "pg.is_immediate",
-        "pg.is_exclusion", "pg.is_live", "pg.check_xmin",
-        "pg.constraint_definition", "pg.match_type", "pg.no_inherit",
-        "pg.is_local", "pg.inh_count", "pg.trigger_enabled_code",
-        "pg.last_autoanalyze", "pg.n_distinct_raw", "pg.most_common_vals",
-        "pg.most_common_freqs", "pg.histogram_bounds",
-        "mysql.engine", "mysql.row_format", "mysql.auto_increment",
-        "mysql.version", "mysql.checksum", "mysql.create_options",
-        "mysql.table_collation", "mysql.data_free", "mysql.max_data_length",
-        "mysql.max_index_length", "mysql.check_time", "mysql.created_at",
-        "mysql.updated_at", "mysql.view_check_option", "mysql.view_is_updatable",
-        "mysql.view_definer", "mysql.view_security_type", "mysql.data_type",
-        "mysql.column_key", "mysql.extra", "mysql.numeric_precision",
-        "mysql.numeric_scale", "mysql.character_max_length",
-        "mysql.character_octet_length", "mysql.datetime_precision",
-        "mysql.privileges", "mysql.is_visible", "mysql.cardinality",
-        "mysql.nullable", "mysql.packed", "mysql.constraint_enforced_raw",
-        "mysql.trigger_orientation", "mysql.trigger_action_order",
-        "mysql.trigger_action_condition", "mysql.trigger_action_reference_old_table",
-        "mysql.trigger_action_reference_new_table",
-        "mysql.trigger_action_reference_old_row",
-        "mysql.trigger_action_reference_new_row", "mysql.trigger_created",
-        "mysql.trigger_sql_mode", "mysql.trigger_definer",
-        "mysql.trigger_character_set_client", "mysql.trigger_collation_connection",
-        "mysql.trigger_database_collation", "mysql.histogram_json",
-        "mysql.data_length", "mysql.index_length",
-        "sqlite.file", "sqlite.sql", "sqlite.without_rowid", "sqlite.strict",
-        "sqlite.hidden_code", "sqlite.pk_position", "sqlite.seq", "sqlite.partial",
-        "sqlite.pragma_id", "sqlite.sqlite_stat1",
-        "duckdb.sql", "duckdb.internal", "duckdb.constraint_index",
-        "duckdb.constraint_text", "duckdb.database_oid", "duckdb.schema_oid",
-        "duckdb.table_oid", "duckdb.index_oid", "duckdb.estimated_size"
-    }
+    ensures: (feature.namespace = pg and feature.qualified_name.starts_with("pg.")) or
+        (feature.namespace = mysql and feature.qualified_name.starts_with("mysql.")) or
+        (feature.namespace = sqlite and feature.qualified_name.starts_with("sqlite.")) or
+        (feature.namespace = duckdb and feature.qualified_name.starts_with("duckdb."))
 }
 
 rule PgFeaturesUsePgPrefix {
     when: feature: DialectFeature.created
     requires: feature.namespace = pg
-    ensures: feature.qualified_name in {
-        "pg.reloptions", "pg.replica_identity", "pg.is_partition",
-        "pg.row_security_enabled", "pg.force_row_security", "pg.is_populated",
-        "pg.has_index", "pg.is_shared", "pg.has_triggers", "pg.has_subclass",
-        "pg.all_visible", "pg.natts", "pg.checks",
-        "pg.attgenerated_code", "pg.attidentity_code", "pg.attstorage",
-        "pg.attcompression", "pg.attstattarget", "pg.attndims", "pg.attbyval",
-        "pg.attalign", "pg.attlen", "pg.atttypmod", "pg.atthasmissing",
-        "pg.attislocal", "pg.attinhcount", "pg.attoptions", "pg.attfdwoptions",
-        "pg.key_count", "pg.is_clustered", "pg.is_replident", "pg.is_immediate",
-        "pg.is_exclusion", "pg.is_live", "pg.check_xmin",
-        "pg.constraint_definition", "pg.match_type", "pg.no_inherit",
-        "pg.is_local", "pg.inh_count", "pg.trigger_enabled_code",
-        "pg.last_autoanalyze", "pg.n_distinct_raw", "pg.most_common_vals",
-        "pg.most_common_freqs", "pg.histogram_bounds"
-    }
+    ensures: feature.qualified_name.starts_with("pg.") and feature.qualified_name != "pg."
 }
 
 rule MysqlFeaturesUseMysqlPrefix {
     when: feature: DialectFeature.created
     requires: feature.namespace = mysql
-    ensures: feature.qualified_name in {
-        "mysql.engine", "mysql.row_format", "mysql.auto_increment",
-        "mysql.version", "mysql.checksum", "mysql.create_options",
-        "mysql.table_collation", "mysql.data_free", "mysql.max_data_length",
-        "mysql.max_index_length", "mysql.check_time", "mysql.created_at",
-        "mysql.updated_at", "mysql.view_check_option", "mysql.view_is_updatable",
-        "mysql.view_definer", "mysql.view_security_type", "mysql.data_type",
-        "mysql.column_key", "mysql.extra", "mysql.numeric_precision",
-        "mysql.numeric_scale", "mysql.character_max_length",
-        "mysql.character_octet_length", "mysql.datetime_precision",
-        "mysql.privileges", "mysql.is_visible", "mysql.cardinality",
-        "mysql.nullable", "mysql.packed", "mysql.constraint_enforced_raw",
-        "mysql.trigger_orientation", "mysql.trigger_action_order",
-        "mysql.trigger_action_condition",
-        "mysql.trigger_action_reference_old_table",
-        "mysql.trigger_action_reference_new_table",
-        "mysql.trigger_action_reference_old_row",
-        "mysql.trigger_action_reference_new_row", "mysql.trigger_created",
-        "mysql.trigger_sql_mode", "mysql.trigger_definer",
-        "mysql.trigger_character_set_client",
-        "mysql.trigger_collation_connection",
-        "mysql.trigger_database_collation", "mysql.histogram_json",
-        "mysql.data_length", "mysql.index_length"
-    }
+    ensures: feature.qualified_name.starts_with("mysql.") and feature.qualified_name != "mysql."
 }
 
 rule SqliteFeaturesUseSqlitePrefix {
     when: feature: DialectFeature.created
     requires: feature.namespace = sqlite
-    ensures: feature.qualified_name in {
-        "sqlite.file", "sqlite.sql", "sqlite.without_rowid", "sqlite.strict",
-        "sqlite.hidden_code", "sqlite.pk_position", "sqlite.seq",
-        "sqlite.partial", "sqlite.pragma_id", "sqlite.sqlite_stat1"
-    }
+    ensures: feature.qualified_name.starts_with("sqlite.") and feature.qualified_name != "sqlite."
 }
 
 rule DuckdbFeaturesUseDuckdbPrefix {
     when: feature: DialectFeature.created
     requires: feature.namespace = duckdb
-    ensures: feature.qualified_name in {
-        "duckdb.sql", "duckdb.internal", "duckdb.constraint_index",
-        "duckdb.constraint_text", "duckdb.database_oid", "duckdb.schema_oid",
-        "duckdb.table_oid", "duckdb.index_oid", "duckdb.estimated_size"
-    }
+    ensures: feature.qualified_name.starts_with("duckdb.") and feature.qualified_name != "duckdb."
 }
 
 rule FeatureRecordsSourceSymbol {
