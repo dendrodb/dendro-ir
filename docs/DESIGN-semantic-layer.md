@@ -621,7 +621,11 @@ write:
   约束；`sensitive: true` 字段默认读脱敏/不可读、不可写，除非当前快照的字段策略显式
   授权。
 - 仅当目标 `extensible.fieldPolicies: true` 时，扩展才可为自己新增的字段追加
-  `Policy` 声明；扩展不得修改 base 字段或 base 策略。
+  `Policy` 声明；扩展不得修改 base 字段或 base 策略。Extension 文本通过 `policies:`
+  内嵌声明（`id` 全局唯一、`fields` 仅解析本扩展字段并规范化为
+  `extension:<ext>#<field>`、`effect` 必须为 `deny`、`condition` 为结构化布尔 IR），
+  编译后的 `PolicyDef.extension_id` 记录归属扩展作为 provenance；扩展策略只能是追加
+  限制，不能放宽既有权限。
 - 运行期授权始终使用当前有效策略；`pinned` 的旧策略只作审计，不能作为访问
   绕过。
 
@@ -824,8 +828,7 @@ SemanticCatalogSnapshot（immutable, content-addressed, provenance）
 
 - 表达式集合扩展：View `count/collection` 聚合展开、复合类型/字段组构造、JSON 路径
   访问、扩展表 join 的通用关系计划 lowering；
-- 完整资源权限/行过滤与数据库原生 RLS/字段脱敏的 lowering 下推矩阵、Extension
-  `fieldPolicies` 声明；
+- 完整资源权限/行过滤与数据库原生 RLS/字段脱敏的 lowering 下推矩阵；
 - 语义快照兼容性检查、breaking-change 诊断与迁移/upcast 计划；
 - `dendro-cli` 统一 DB 适配层（事务性 `sync`、diff、多 scope/tenant）与审计；
 - 语义 View/字段的独立显式物化/导出投影与数据迁移工具；
