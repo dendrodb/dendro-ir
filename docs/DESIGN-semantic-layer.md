@@ -188,11 +188,15 @@ View 是查询和 API 可见的语义对象：
     - { id: currency, type: string(3), nullable: false }
   ```
 
-- **表达式字段**（`derived`、`default`、条件、binding plan 中的表达式）必须是
+- **表达式字段**（`derived`、`default`、条件、binding 表达式）必须是
   `dendro-ir` 表达式/计划的结构化文本或 canonical IR 形式，或由 `dendro-parse`
   在编译期解析为 IR 的表达式源文本；**不允许解释为 raw SQL 字符串，也不得在最终
-  SQL 中原样回放输入文本**。编译快照只保存 IR 值/句柄、类型检查结果和诊断用规范化
-  文本；方言差异由 emitter 处理。
+  SQL 中原样回放输入文本**。当前 v1 支持结构化对象 `{op, ...}`：`literal`、`field`、
+  `add/sub/mul/div/mod`、`concat`、`eq/ne/lt/le/gt/ge`、`and/or/not`、
+  `upper/lower/abs/coalesce/cast`、`count/input collection`（仅 view 字段）以及
+  Binding 写计划 `{op: update, relation, keys}`；编译期做严格 key/arity schema、
+  作用域字段引用、粗粒度类型与派生/Binding 环校验。编译快照保存表达式值和解析出的
+  字段类型，lowering 将标量表达式展开为 `dendro-ir` 标准 op；方言差异由 emitter 处理。
 - 表达式引用的字段必须已解析且类型兼容；类型转换必须显式写在 IR 表达式中，不做隐式
   语义猜测。方言专有函数/属性必须带命名空间（如 `pg.*`），且需要 capability 校验。
 
@@ -818,14 +822,14 @@ SemanticCatalogSnapshot（immutable, content-addressed, provenance）
 
 ## 11. 非目标与后续工作
 
-- 具体的 `dendro_ir::semantic` Rust 类型、模块划分与 Allium spec
-  （建议后续新增 `spec/semantic.allium`，并将本节不变量纳入 `check`/`analyse`）；
-- 完整 Binding/关系计划文本语法与 Provider 接口；
-- OQL/BO API 展开、draft、状态机、事务/级联删除策略（由 Aggregate 运行时规范另行定义）；
-- 物化/导出工具（把语义 View/字段投影为 DDL/物化表）与数据迁移/upcaster 实现；
-- 物理 meta schema 的持久化表结构（可存编译快照、激活指针、来源摘要/审计，但不改变
-  本文字义）；
-- 细粒度权限 DSL 与数据库原生 RLS/字段脱敏的完整 lowering 矩阵。
+- 表达式集合扩展：View `count/collection` 聚合展开、复合类型/字段组构造、JSON 路径
+  访问、扩展表 join 的通用关系计划 lowering；
+- 完整资源权限/行过滤与数据库原生 RLS/字段脱敏的 lowering 下推矩阵、Extension
+  `fieldPolicies` 声明；
+- 语义快照兼容性检查、breaking-change 诊断与迁移/upcast 计划；
+- `dendro-cli` 统一 DB 适配层（事务性 `sync`、diff、多 scope/tenant）与审计；
+- 语义 View/字段的独立显式物化/导出投影与数据迁移工具；
+- OQL/BO API 展开、draft、状态机、事务/级联删除策略（由 Aggregate 运行时规范另行定义）。
 
 后续实现任何一项时，先更新本设计或新增对应专项规范，再写测试；不得从实现反推改变
 文本声明语义，也不得用物理 introspection 结果替代语义声明。
