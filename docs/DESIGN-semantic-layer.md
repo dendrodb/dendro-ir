@@ -761,12 +761,25 @@ declarations (YAML/JSON text)
   │ 4. apply extension sets（冲突检测；不改 base）
   │ 5. validate aggregates + versioning + extensibility
   │ 6. resolve bindings per scope + write plans
-  │ 7. compatibility check against previous active snapshot（按实体/聚合策略）
+  │ 7. compatibility check against previous active snapshot（激活前由 meta store 执行；
+  │    确定性 CompatibilityReport，breaking 变更拒绝激活）
+  │ 8. publish immutable snapshot + optional active pointer
   ▼
 SemanticCatalogSnapshot（immutable, content-addressed, provenance）
 ```
 
 任何步骤失败都不能产生部分生效快照；诊断必须定位声明文件和引用路径。
+
+兼容性机制（v1 已实现）：`check_snapshot_compatibility(previous, next)` 返回确定性
+`CompatibilityReport { previous_snapshot_id, next_snapshot_id, changes[] }`，
+`changes[] = { severity: compatible|breaking, code, object, message }`；删除/修改既有
+字段、切换 versioning、增加必填无 default/derived 字段、改变 binding 物理映射、移除/
+改变策略或新增 allow 策略、改变聚合/视图/扩展语义均为 breaking；加性 nullable/
+default/derived 字段、新增实体/视图/deny 策略等为 compatible。
+`SqlMetaStore::sync_snapshot(..., activate=true)` 在激活不同快照前执行比较，存在
+breaking 时返回 `semantic_compat` 拒绝激活（候选快照仍可 `activate=false` 发布）；
+`dendro-semantic diff` CLI 提供离线门禁诊断。breaking change 的迁移/upcast 计划
+生成与执行器仍为后续工作。
 
 ### 10.2 必须由实现/后续 Allium spec 强制的不变量
 
@@ -829,7 +842,7 @@ SemanticCatalogSnapshot（immutable, content-addressed, provenance）
 - 表达式集合扩展：View `count/collection` 聚合展开、复合类型/字段组构造、JSON 路径
   访问、扩展表 join 的通用关系计划 lowering；
 - 完整资源权限/行过滤与数据库原生 RLS/字段脱敏的 lowering 下推矩阵；
-- 语义快照兼容性检查、breaking-change 诊断与迁移/upcast 计划；
+- breaking-change 的迁移/upcast 计划生成与执行（兼容性诊断与激活拦截已实现）；
 - `dendro-cli` 统一 DB 适配层（事务性 `sync`、diff、多 scope/tenant）与审计；
 - 语义 View/字段的独立显式物化/导出投影与数据迁移工具；
 - OQL/BO API 展开、draft、状态机、事务/级联删除策略（由 Aggregate 运行时规范另行定义）。
