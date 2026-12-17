@@ -65,6 +65,10 @@ entity ObservabilityCapabilities {
     explain_estimates: Boolean
     explain_analyze: Boolean
     server_settings: Boolean
+    sessions_activity: Boolean
+    locks: Boolean
+    server_status: Boolean
+    statement_stats: Boolean
 }
 
 entity RelationObservation {
@@ -102,14 +106,41 @@ entity IndexObservation {
 entity QueryObservation {
     query_fingerprint: String?
     plan_hash: Integer?
+    database: String?
+    user: String?
+    calls: Integer?
     estimated_rows: String?
     actual_rows: Integer?
+    total_rows: Integer?
     estimated_cost: String?
     actual_elapsed_us: Integer?
+    mean_elapsed_us: Integer?
     actual_bytes: Integer?
     profile: ExecutionProfile?
     feedback: FeedbackObservation?
     observed_at: String?
+}
+
+entity SessionObservation {
+    session_id: String
+    user: String?
+    database: String?
+    state: String?
+    query_fingerprint: String?
+    elapsed_ms: String?
+    wait_event: String?
+    client_addr: String?
+    backend_type: String?
+}
+
+entity LockObservation {
+    lock_type: String?
+    database: String?
+    relation: String?
+    mode: String?
+    granted: Boolean?
+    holder: String?
+    waiter: String?
 }
 
 entity RewriteContext {
@@ -139,6 +170,8 @@ entity ObservabilityContract {
     feedback: List<FeedbackObservation>
     freshness: List<StatsFreshness>
     contexts: List<RewriteContext>
+    sessions: List<SessionObservation>
+    locks: List<LockObservation>
     features: List<ObservabilityFeature>
     settings: List<ObservabilitySetting>
 }

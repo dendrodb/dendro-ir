@@ -1,9 +1,12 @@
 //! Dialect feature namespace prefixes + Allium source-alignment assertions.
 
+use dendro_ir::channel::Dialect;
 use dendro_ir::meta::{
-    ColumnDialectAttrs, ConstraintDialectAttrs, DialectMetadataAttrs, IndexDialectAttrs,
-    MysqlRelationAttrs, PgColumnAttrs, PgRelationAttrs, RelationDialectAttrs, SchemaDialectAttrs,
-    TriggerDialectAttrs,
+    insert_dialect_attr, CatalogObjectMetadata, ColumnDialectAttrs, ConstraintDialectAttrs,
+    DialectMetadataAttrs, IndexDialectAttrs, MetaValue, MetadataSnapshot, MysqlRelationAttrs,
+    ObjectName, PgColumnAttrs, PgRelationAttrs, RelationDialectAttrs, RoutineKind,
+    RoutineMetadata, SchemaDialectAttrs, SequenceMetadata, TriggerDialectAttrs, TypeMetadata,
+    TypeObjectKind,
 };
 use dendro_ir::observe::{ObservabilityCapabilities, RelationObservation};
 
@@ -67,6 +70,60 @@ fn dialect_metadata_attributes_carry_namespace_prefixes() {
         attrs: Default::default(),
     };
     assert_eq!(schema.qualified_key("sql"), "duckdb.sql");
+}
+
+#[test]
+fn comprehensive_catalog_objects_preserve_namespaced_attributes() {
+    let mut attrs = Default::default();
+    insert_dialect_attr(
+        &mut attrs,
+        "pg",
+        "relkind",
+        MetaValue::Text("sequence".into()),
+    );
+    assert!(attrs.contains_key("pg.relkind"));
+
+    let mut obj = CatalogObjectMetadata {
+        namespace: "pg".into(),
+        kind: "operator".into(),
+        name: ObjectName::qualified("public", "+"),
+        parent: None,
+        definition: Some("plpgsql".into()),
+        attributes: Default::default(),
+    };
+    obj.insert_attr("oid", MetaValue::Int(17));
+    obj.insert_attr("pg.already_prefixed", MetaValue::Bool(true));
+    assert!(obj.attributes.contains_key("pg.oid"));
+    assert!(obj.attributes.contains_key("pg.already_prefixed"));
+    assert_eq!(obj.attributes["pg.oid"].as_i64(), Some(17));
+
+    let mut snapshot = MetadataSnapshot::new(Dialect::Pg);
+    snapshot.sequences.push(SequenceMetadata {
+        name: ObjectName::qualified("public", "orders_id_seq"),
+        increment: Some(2),
+        ..Default::default()
+    });
+    snapshot.types.push(TypeMetadata {
+        name: ObjectName::qualified("public", "order_status"),
+        kind: TypeObjectKind::Enum,
+        enum_values: vec!["new".into(), "paid".into()],
+        ..Default::default()
+    });
+    snapshot.routines.push(RoutineMetadata {
+        name: ObjectName::qualified("public", "touch()"),
+        kind: RoutineKind::Function,
+        language: Some("plpgsql".into()),
+        returns_set: false,
+        ..Default::default()
+    });
+    snapshot.catalog_objects.push(obj);
+
+    let encoded = serde_json::to_string(&snapshot).unwrap();
+    let decoded: MetadataSnapshot = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded, snapshot);
+    assert_eq!(decoded.sequences[0].increment, Some(2));
+    assert_eq!(decoded.types[0].enum_values.len(), 2);
+    assert_eq!(decoded.routines[0].language.as_deref(), Some("plpgsql"));
 }
 
 #[test]

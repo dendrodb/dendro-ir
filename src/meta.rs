@@ -1240,6 +1240,9 @@ pub struct PgIndexAttrs {
     pub is_live: Option<bool>,
     #[serde(default)]
     pub check_xmin: Option<bool>,
+    /// `pg_index.indnullsnotdistinct` (UNIQUE NULLS NOT DISTINCT)
+    #[serde(default)]
+    pub nulls_not_distinct: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1340,6 +1343,16 @@ pub enum ConstraintDialectAttrs {
 pub struct PgTriggerAttrs {
     #[serde(default)]
     pub enabled_code: Option<String>,
+    #[serde(default)]
+    pub tgtype: Option<i64>,
+    #[serde(default)]
+    pub is_row: Option<bool>,
+    #[serde(default)]
+    pub is_internal: Option<bool>,
+    #[serde(default)]
+    pub deferrable: Option<bool>,
+    #[serde(default)]
+    pub initially_deferred: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -2481,6 +2494,17 @@ pub struct InMemoryMetadataCatalog {
     epoch: u64,
     schemas: Vec<SchemaMeta>,
     relations: Vec<Arc<RelationMetadata>>,
+    sequences: Vec<SequenceMetadata>,
+    types: Vec<TypeMetadata>,
+    routines: Vec<RoutineMetadata>,
+    extensions: Vec<ExtensionMetadata>,
+    policies: Vec<PolicyMetadata>,
+    partitions: Vec<PartitionMetadata>,
+    privileges: Vec<PrivilegeMetadata>,
+    tablespaces: Vec<TablespaceMetadata>,
+    extended_statistics: Vec<ExtendedStatisticsMetadata>,
+    catalog_objects: Vec<CatalogObjectMetadata>,
+    dialect_attributes: Vec<CatalogObjectMetadata>,
 }
 
 impl InMemoryMetadataCatalog {
@@ -2491,6 +2515,17 @@ impl InMemoryMetadataCatalog {
             epoch: 0,
             schemas: Vec::new(),
             relations: Vec::new(),
+            sequences: Vec::new(),
+            types: Vec::new(),
+            routines: Vec::new(),
+            extensions: Vec::new(),
+            policies: Vec::new(),
+            partitions: Vec::new(),
+            privileges: Vec::new(),
+            tablespaces: Vec::new(),
+            extended_statistics: Vec::new(),
+            catalog_objects: Vec::new(),
+            dialect_attributes: Vec::new(),
         }
     }
 
@@ -2503,6 +2538,17 @@ impl InMemoryMetadataCatalog {
         let mut cat = Self::new(snapshot.dialect);
         cat.schemas = snapshot.schemas;
         cat.relations = snapshot.relations.into_iter().map(Arc::new).collect();
+        cat.sequences = snapshot.sequences;
+        cat.types = snapshot.types;
+        cat.routines = snapshot.routines;
+        cat.extensions = snapshot.extensions;
+        cat.policies = snapshot.policies;
+        cat.partitions = snapshot.partitions;
+        cat.privileges = snapshot.privileges;
+        cat.tablespaces = snapshot.tablespaces;
+        cat.extended_statistics = snapshot.extended_statistics;
+        cat.catalog_objects = snapshot.catalog_objects;
+        cat.dialect_attributes = snapshot.dialect_attributes;
         if !snapshot.sources.is_empty() {
             cat.epoch = cat.epoch.saturating_add(1);
         }
@@ -2514,17 +2560,17 @@ impl InMemoryMetadataCatalog {
             dialect: self.dialect,
             schemas: self.schemas.clone(),
             relations: self.relations.iter().map(|r| (**r).clone()).collect(),
-            sequences: Vec::new(),
-            types: Vec::new(),
-            routines: Vec::new(),
-            extensions: Vec::new(),
-            policies: Vec::new(),
-            partitions: Vec::new(),
-            privileges: Vec::new(),
-            tablespaces: Vec::new(),
-            extended_statistics: Vec::new(),
-            catalog_objects: Vec::new(),
-            dialect_attributes: Vec::new(),
+            sequences: self.sequences.clone(),
+            types: self.types.clone(),
+            routines: self.routines.clone(),
+            extensions: self.extensions.clone(),
+            policies: self.policies.clone(),
+            partitions: self.partitions.clone(),
+            privileges: self.privileges.clone(),
+            tablespaces: self.tablespaces.clone(),
+            extended_statistics: self.extended_statistics.clone(),
+            catalog_objects: self.catalog_objects.clone(),
+            dialect_attributes: self.dialect_attributes.clone(),
             sources: self
                 .relations
                 .iter()

@@ -214,10 +214,146 @@ entity RelationMetadata {
     statistics: RelationStatistics?
 }
 
+value MetaValue {
+    kind: null | bool | int | float | text | list | map
+}
+
+value TypeObjectKind {
+    kind: base | composite | domain | enum | range | multirange | alias | other
+}
+
+value RoutineKind {
+    kind: function | procedure | aggregate | window | macro | other
+}
+
+entity SequenceMetadata {
+    name: ObjectName
+    raw_type: String
+    start: Integer?
+    increment: Integer?
+    min: Integer?
+    max: Integer?
+    cache: Integer?
+    cycle: Boolean
+    owned_by: ObjectName?
+    comment: String?
+    dialect_attrs: List<MetaValue>
+}
+
+entity TypeMetadata {
+    name: ObjectName
+    kind: TypeObjectKind
+    raw_type: String?
+    enum_values: List<String>
+    domain_constraints: List<ConstraintMetadata>
+    comment: String?
+    dialect_attrs: List<MetaValue>
+}
+
+entity RoutineMetadata {
+    name: ObjectName
+    kind: RoutineKind
+    language: String?
+    arguments: String?
+    arg_types: List<String>
+    return_type: String?
+    returns_set: Boolean
+    volatility: String?
+    deterministic: Boolean?
+    strict: Boolean?
+    security_definer: Boolean?
+    definition: String?
+    comment: String?
+    dialect_attrs: List<MetaValue>
+}
+
+entity ExtensionMetadata {
+    name: String
+    schema: String?
+    version: String?
+    relocatable: Boolean?
+    description: String?
+    comment: String?
+    dialect_attrs: List<MetaValue>
+}
+
+entity PolicyMetadata {
+    name: String
+    relation: ObjectName
+    command: String?
+    permissive: Boolean?
+    roles: List<String>
+    using_expression: String?
+    with_check_expression: String?
+    enabled: Boolean?
+    dialect_attrs: List<MetaValue>
+}
+
+entity PartitionMetadata {
+    parent: ObjectName
+    child: ObjectName
+    strategy: String?
+    expression: String?
+    bound: String?
+    is_default: Boolean
+    position: Integer?
+    tablespace: String?
+    dialect_attrs: List<MetaValue>
+}
+
+entity PrivilegeMetadata {
+    grantor: String?
+    grantee: String?
+    object: ObjectName
+    object_kind: String?
+    privilege: String
+    grantable: Boolean?
+    dialect_attrs: List<MetaValue>
+}
+
+entity TablespaceMetadata {
+    name: String
+    owner: String?
+    location: String?
+    size_bytes: Integer?
+    comment: String?
+    dialect_attrs: List<MetaValue>
+}
+
+entity ExtendedStatisticsMetadata {
+    name: String
+    relation: ObjectName
+    kinds: List<String>
+    expressions: List<String>
+    definition: String?
+    comment: String?
+    dialect_attrs: List<MetaValue>
+}
+
+entity CatalogObjectMetadata {
+    namespace: String
+    kind: String
+    name: ObjectName
+    parent: ObjectName?
+    definition: String?
+    attributes: List<MetaValue>
+}
+
 entity MetadataSnapshot {
     dialect: Dialect
     schemas: List<SchemaMeta>
     relations: List<RelationMetadata>
+    sequences: List<SequenceMetadata>
+    types: List<TypeMetadata>
+    routines: List<RoutineMetadata>
+    extensions: List<ExtensionMetadata>
+    policies: List<PolicyMetadata>
+    partitions: List<PartitionMetadata>
+    privileges: List<PrivilegeMetadata>
+    tablespaces: List<TablespaceMetadata>
+    extended_statistics: List<ExtendedStatisticsMetadata>
+    catalog_objects: List<CatalogObjectMetadata>
+    dialect_attributes: List<CatalogObjectMetadata>
     sources: List<String>
 }
 
