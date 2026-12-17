@@ -213,6 +213,15 @@ entity ResolvedSemanticColumn {
     extension_id: String?
 }
 
+entity ResolvedSemanticCollection {
+    name: String
+    member_entity: String
+    binding_id: String?
+    physical_relation: String
+    member_columns: List<String>
+    parent_fields: List<String>
+}
+
 entity ResolvedSemanticRelation {
     snapshot_id: String
     object_id: String
@@ -221,6 +230,7 @@ entity ResolvedSemanticRelation {
     binding_id: String?
     physical_relation: String
     columns: List<ResolvedSemanticColumn>
+    collections: List<ResolvedSemanticCollection>
     versioning: RecordVersioning
 }
 
@@ -325,4 +335,10 @@ invariant ResolvedRelationsAreVersioned {
     for relation in Contract.relations:
         relation.versioning = latest or relation.versioning = pinned or
             relation.versioning = inherit
+}
+
+rule ResolvedCollectionHasColumns {
+    when: collection: ResolvedSemanticCollection.created
+    ensures: collection.name != "" and collection.member_columns.count >= 0 and
+        collection.parent_fields.count >= 0
 }

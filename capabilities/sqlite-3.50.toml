@@ -32,6 +32,7 @@
 "std.between" = "native"
 "std.like" = "native"
 "std.json_get" = "native"
+"std.collection_count" = "native"
 "std.array_index" = "native"
 "std.array_literal" = "native"
 "std.nested" = "native"

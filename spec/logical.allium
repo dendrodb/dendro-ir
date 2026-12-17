@@ -172,3 +172,8 @@ invariant JsonGetTakesDocumentAndPath {
         op.operands.count = 2
 }
 
+invariant CollectionCountHasParentKeys {
+    for op in Contract.operations where op.name = "std.collection_count":
+        op.operands.count >= 1
+}
+

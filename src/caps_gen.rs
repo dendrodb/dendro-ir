@@ -3,15 +3,15 @@
 // Source of truth: `crates/dendro-ir/capabilities/*.toml`.  Regenerate after
 // every capability change; `regen-caps --check` (run by the test suite) fails on drift.
 //
-// source_hash: 0x26d8ffb9
-//   capabilities/duckdb-2.0.1.toml: 0xcb4e9b33
-//   capabilities/mysql-8.0.toml: 0x87970163
-//   capabilities/pg-16.toml: 0x8cc285fd
-//   capabilities/sqlite-3.50.toml: 0x4067ea15
+// source_hash: 0x380cb3b1
+//   capabilities/duckdb-2.0.1.toml: 0x02d86fd4
+//   capabilities/mysql-8.0.toml: 0x6e240496
+//   capabilities/pg-16.toml: 0x06896ea6
+//   capabilities/sqlite-3.50.toml: 0x4b92c63e
 
 use crate::caps::{Capability, LossKind, Support, TargetProfile};
 
-pub const SOURCE_HASH: u32 = 0x26d8ffb9;
+pub const SOURCE_HASH: u32 = 0x380cb3b1;
 
 // Layout is owned by the generator so `--check` can compare bytes exactly.
 #[rustfmt::skip]
@@ -48,6 +48,7 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "std.bool_literal", support: Support::Native },
             Capability { op: "std.case", support: Support::Native },
             Capability { op: "std.cast", support: Support::Native },
+            Capability { op: "std.collection_count", support: Support::Native },
             Capability { op: "std.comment", support: Support::Native },
             Capability { op: "std.compare", support: Support::Native },
             Capability { op: "std.concat", support: Support::Native },
@@ -118,6 +119,7 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "std.bool_literal", support: Support::Native },
             Capability { op: "std.case", support: Support::Native },
             Capability { op: "std.cast", support: Support::Native },
+            Capability { op: "std.collection_count", support: Support::Native },
             Capability { op: "std.comment", support: Support::Native },
             Capability { op: "std.compare", support: Support::Native },
             Capability { op: "std.concat", support: Support::Native },
@@ -188,6 +190,7 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "std.bool_literal", support: Support::Native },
             Capability { op: "std.case", support: Support::Native },
             Capability { op: "std.cast", support: Support::Native },
+            Capability { op: "std.collection_count", support: Support::Native },
             Capability { op: "std.comment", support: Support::Native },
             Capability { op: "std.compare", support: Support::Native },
             Capability { op: "std.concat", support: Support::Native },
@@ -258,6 +261,7 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "std.bool_literal", support: Support::Native },
             Capability { op: "std.case", support: Support::Native },
             Capability { op: "std.cast", support: Support::Native },
+            Capability { op: "std.collection_count", support: Support::Native },
             Capability { op: "std.comment", support: Support::Native },
             Capability { op: "std.compare", support: Support::Native },
             Capability { op: "std.concat", support: Support::Native },

@@ -476,6 +476,16 @@ extensible:
 - `exclude` 在 `select` 展开后移除字段；不能移除视图显式自有字段的必需部分。
 - `fields` 是视图自有字段，必须是 `derived` 且只读；表达式只能引用目标/已选字段及
   允许的 IR 表达式；视图自有字段没有存储绑定。
+- View 自有字段的 `count`/`collection` 聚合在快照解析时绑定目标 aggregate member：
+  resolver 通过 member entity 的 dialect binding 解析物理 relation 与 join 侧物理列，
+  并将 `ResolvedSemanticCollection { name, member_entity, binding_id, physical_relation,
+  member_columns, parent_fields }` 写入 `ResolvedSemanticRelation.collections`；parent
+  字段必须是 aggregate root 字段（非 root 父成员集合计数 fail-closed）；member 缺失
+  binding、join 字段为 expr/json 路径或不可解析时 fail-closed。lowering 将
+  `count(input: collection(ref))` 展开为 `std.collection_count` 标准 op（parent key
+  SSA 操作数 + relation/alias/member_columns 结构化属性），emitter 按目标方言生成
+  correlated `(SELECT COUNT(*) FROM member WHERE join)`；表达式校验仍禁止在其他
+  作用域或嵌套 collection 使用 collection。
 - View 的版本语义解析自 target：
   - target 为 `latest` Entity：按当前活动快照；
   - target 为 `pinned` Entity 或 pinned 聚合：默认按记录/聚合实例快照；
@@ -849,8 +859,8 @@ breaking 时返回 `semantic_compat` 拒绝激活（候选快照仍可 `activate
 
 ## 11. 非目标与后续工作
 
-- 表达式集合扩展：View `count/collection` 聚合展开、复合类型多列/嵌套成员物理展开、
-  复杂 JSON key 路径、扩展表 join 的通用关系计划 lowering；
+- 表达式集合扩展：join 后多列 collection 展开/交叉集合、复合类型多列/嵌套成员物理
+  展开、复杂 JSON key 路径、扩展表 join 的通用关系计划 lowering；
 - 完整资源权限/行过滤与数据库原生 RLS/字段脱敏的 lowering 下推矩阵；
 - breaking-change 的显式 upcast/migration 执行器（`build_migration_plan` 计划生成与
   诊断已实现，不执行 DDL/DML）；

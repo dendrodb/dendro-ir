@@ -207,3 +207,180 @@ fn provider_lookup_is_separate_from_physical_metadata() {
         vec!["sales.order".to_string()]
     );
 }
+
+fn collection_snapshot() -> SemanticCatalogSnapshot {
+    let mut snapshot = SemanticCatalogSnapshot::default();
+    snapshot.scope = "default".into();
+    snapshot.snapshot_id = "snap_coll".into();
+    snapshot.entities.insert(
+        "sales.order".into(),
+        EntityDef {
+            id: "sales.order".into(),
+            label: None,
+            versioning: RecordVersioning::Latest,
+            extensible: Default::default(),
+            keys: Vec::new(),
+            fields: vec![
+                SemanticFieldDef {
+                    writable: false,
+                    ..field("id", "integer")
+                },
+                SemanticFieldDef {
+                    writable: false,
+                    ..field("order_no", "string(16)")
+                },
+            ],
+            provenance: Vec::new(),
+        },
+    );
+    snapshot.entities.insert(
+        "sales.order_line".into(),
+        EntityDef {
+            id: "sales.order_line".into(),
+            label: None,
+            versioning: RecordVersioning::Inherit,
+            extensible: Default::default(),
+            keys: Vec::new(),
+            fields: vec![
+                SemanticFieldDef {
+                    writable: false,
+                    ..field("id", "integer")
+                },
+                SemanticFieldDef {
+                    writable: false,
+                    ..field("order_id", "integer")
+                },
+            ],
+            provenance: Vec::new(),
+        },
+    );
+    snapshot.aggregates.insert(
+        "sales.order".into(),
+        AggregateDef {
+            id: "sales.order".into(),
+            label: None,
+            root: "entity:sales.order".into(),
+            extensible: Default::default(),
+            members: vec![AggregateMemberDef {
+                entity: "entity:sales.order_line".into(),
+                role: MemberRole::Child,
+                parent: Some("entity:sales.order".into()),
+                ownership: Some("owned".into()),
+                collection: Some("lines".into()),
+                cardinality: Cardinality::Many,
+                versioning: RecordVersioning::Inherit,
+                join: AggregateJoin {
+                    member_fields: vec!["entity:sales.order_line#order_id".into()],
+                    parent_fields: vec!["entity:sales.order#id".into()],
+                },
+            }],
+            provenance: Vec::new(),
+        },
+    );
+    snapshot.views.insert(
+        "sales.order.form".into(),
+        ViewDef {
+            id: "sales.order.form".into(),
+            label: None,
+            target: "aggregate:sales.order".into(),
+            select: vec![ViewSelectItem {
+                path: "*".into(),
+                alias: None,
+            }],
+            exclude: Vec::new(),
+            fields: vec![SemanticFieldDef {
+                id: "line_count".into(),
+                name: None,
+                aliases: Vec::new(),
+                type_name: "integer".into(),
+                nullable: false,
+                writable: false,
+                sensitive: false,
+                unique: false,
+                default: None,
+                derived: Some(SemanticExpr(serde_json::json!({
+                    "op": "count",
+                    "input": { "op": "collection", "ref": "lines" }
+                }))),
+                binding: None,
+                index_hints: Vec::new(),
+                annotations: BTreeMap::new(),
+                extension_id: None,
+            }],
+            persistence: ViewPersistence::Inline,
+            extensible: Default::default(),
+            provenance: Vec::new(),
+        },
+    );
+    let binding = |id: &str, target: &str, relation: &str, mappings: &[(&str, &str)]| BindingDef {
+        id: id.into(),
+        target: target.into(),
+        scope: BindingScope::default(),
+        relation: relation.into(),
+        fields: mappings
+            .iter()
+            .map(|(field_id, column)| {
+                (
+                    (*field_id).to_string(),
+                    BindingFieldDef {
+                        column: Some((*column).to_string()),
+                        expr: None,
+                        json_path: None,
+                    },
+                )
+            })
+            .collect(),
+        write: None,
+        annotations: BTreeMap::new(),
+        provenance: Vec::new(),
+    };
+    snapshot.bindings.insert(
+        "any.order".into(),
+        binding(
+            "any.order",
+            "entity:sales.order",
+            "orders",
+            &[("id", "id"), ("order_no", "order_number")],
+        ),
+    );
+    snapshot.bindings.insert(
+        "any.line".into(),
+        binding(
+            "any.line",
+            "entity:sales.order_line",
+            "order_lines",
+            &[("id", "id"), ("order_id", "order_id")],
+        ),
+    );
+    snapshot
+}
+
+#[test]
+fn view_collection_count_resolves_member_binding_and_join() {
+    let snapshot = collection_snapshot();
+    let resolved = snapshot
+        .resolve_relation("sales_order_form", Dialect::Pg)
+        .expect("resolve view")
+        .expect("view resolves");
+    let line_count = resolved.column("line_count").expect("view derived field");
+    assert_eq!(line_count.kind, ResolvedColumnKind::View);
+    assert!(line_count.expr.is_some());
+    assert_eq!(resolved.collections.len(), 1);
+    let collection = &resolved.collections[0];
+    assert_eq!(collection.name, "lines");
+    assert_eq!(collection.member_entity, "entity:sales.order_line");
+    assert_eq!(collection.binding_id.as_deref(), Some("any.line"));
+    assert_eq!(collection.physical_relation.name, "order_lines");
+    assert_eq!(collection.member_columns, vec!["order_id".to_string()]);
+    assert_eq!(
+        collection.parent_fields,
+        vec!["entity:sales.order#id".to_string()]
+    );
+
+    let mut missing_member_binding = collection_snapshot();
+    missing_member_binding.bindings.remove("any.line");
+    let err = missing_member_binding
+        .resolve_relation("sales_order_form", Dialect::Pg)
+        .expect_err("missing member binding fails closed");
+    assert!(err.message.contains("has no binding for dialect pg"), "{err}");
+}

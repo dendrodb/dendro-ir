@@ -254,6 +254,17 @@ def ArrayLiteral : Std_Op<"array_literal", [Pure]> {
   let assemblyFormat = "$items attr-dict `:` type($result)";
 }
 
+def CollectionCount : Std_Op<"collection_count", [Pure]> {
+  // Correlated scalar count over an owned aggregate member collection.
+  // `keys` are outer parent-key expressions paired positionally with
+  // `member_columns` on `relation`; the frontend always supplies a constant
+  // alias so emission stays deterministic.
+  let arguments = (ins Variadic<Scalar>:$keys, StrAttr:$relation, StrAttr:$alias,
+                    ListAttr<StrAttr>:$member_columns);
+  let results = (outs Scalar:$result);
+  let assemblyFormat = "$keys attr-dict `:` type($result)";
+}
+
 def Like : Std_Op<"like", [Pure]> {
   let arguments = (ins Scalar:$input, Scalar:$pattern, BoolAttr:$negated,
                     StrAttr:$escape);

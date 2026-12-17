@@ -541,6 +541,24 @@ impl ResolvedSemanticColumn {
     }
 }
 
+/// One owned aggregate member collection resolved for a view's
+/// `count(collection)` expressions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedSemanticCollection {
+    pub name: String,
+    /// Owning member entity reference (e.g. `entity:sales.order_line`).
+    pub member_entity: String,
+    #[serde(default)]
+    pub binding_id: Option<String>,
+    pub physical_relation: TableName,
+    /// Member-side physical join columns, in join-pair order.
+    #[serde(default)]
+    pub member_columns: Vec<String>,
+    /// Root-side canonical field references (`entity:<root>#<field-id>`).
+    #[serde(default)]
+    pub parent_fields: Vec<String>,
+}
+
 /// Result of resolving a logical relation name through the semantic layer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResolvedSemanticRelation {
@@ -553,6 +571,8 @@ pub struct ResolvedSemanticRelation {
     pub physical_relation: TableName,
     #[serde(default)]
     pub columns: Vec<ResolvedSemanticColumn>,
+    #[serde(default)]
+    pub collections: Vec<ResolvedSemanticCollection>,
     #[serde(default)]
     pub versioning: RecordVersioning,
 }
@@ -730,8 +750,279 @@ impl SemanticCatalogSnapshot {
             binding_id: Some(binding.id.clone()),
             physical_relation: binding.relation_table_name(),
             columns,
+            collections: Vec::new(),
             versioning: entity.versioning,
         }))
+    }
+
+    fn find_entity_field_def<'a>(
+        &'a self,
+        entity_id: &str,
+        name: &str,
+    ) -> Option<&'a SemanticFieldDef> {
+        self.entity_fields(entity_id)
+            .into_iter()
+            .find(|(field, _)| field.names().any(|n| n.eq_ignore_ascii_case(name)))
+            .map(|(field, _)| field)
+    }
+
+    fn binding_field_for<'a>(
+        binding: &'a BindingDef,
+        field: &SemanticFieldDef,
+    ) -> Option<&'a BindingFieldDef> {
+        binding.fields.get(&field.id).or_else(|| {
+            binding
+                .fields
+                .iter()
+                .find(|(name, _)| field.names().any(|n| n.eq_ignore_ascii_case(name)))
+                .map(|(_, value)| value)
+        })
+    }
+
+    fn resolve_view_collections(
+        &self,
+        view: &ViewDef,
+        root_entity: &EntityDef,
+        dialect: Dialect,
+    ) -> MetaResult<Vec<ResolvedSemanticCollection>> {
+        fn collect_names(value: &serde_json::Value, out: &mut BTreeSet<String>) {
+            let Some(obj) = value.as_object() else {
+                return;
+            };
+            if obj.get("op").and_then(serde_json::Value::as_str) == Some("collection") {
+                if let Some(reference) = obj.get("ref").and_then(serde_json::Value::as_str) {
+                    out.insert(reference.to_string());
+                }
+            }
+            if let Some(input) = obj.get("input") {
+                collect_names(input, out);
+            }
+            if let Some(args) = obj.get("args").and_then(serde_json::Value::as_array) {
+                for arg in args {
+                    collect_names(arg, out);
+                }
+            }
+        }
+        fn parse_typed_field_ref<'a>(
+            reference: &'a str,
+        ) -> Option<(&'a str, &'a str, &'a str)> {
+            let (kind, rest) = reference.split_once(':')?;
+            let (owner, field) = rest.split_once('#')?;
+            if owner.is_empty() || field.is_empty() {
+                return None;
+            }
+            Some((kind, owner, field))
+        }
+        let mut names = BTreeSet::new();
+        for field in &view.fields {
+            if let Some(expr) = &field.derived {
+                collect_names(expr.value(), &mut names);
+            }
+        }
+        for extension in self.extensions.values() {
+            if extension.target != view.view_ref() {
+                continue;
+            }
+            for field in &extension.fields {
+                if let Some(expr) = &field.derived {
+                    collect_names(expr.value(), &mut names);
+                }
+            }
+        }
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(aggregate_id) = view.target.strip_prefix("aggregate:") else {
+            return Err(MetaError::new(format!(
+                "view `{}` uses collection aggregation without an aggregate target",
+                view.id
+            )));
+        };
+        let Some(aggregate) = self.aggregates.get(aggregate_id) else {
+            return Err(MetaError::new(format!(
+                "view `{}` collection aggregation references unknown aggregate `{aggregate_id}`",
+                view.id
+            )));
+        };
+        let root_id = aggregate
+            .root
+            .strip_prefix("entity:")
+            .unwrap_or(&aggregate.root);
+        if root_id != root_entity.id {
+            return Err(MetaError::new(format!(
+                "view `{}` aggregate root `{}` does not match target entity `{}`",
+                view.id, root_id, root_entity.id
+            )));
+        }
+        let mut members: BTreeMap<String, &AggregateMemberDef> = BTreeMap::new();
+        for member in &aggregate.members {
+            if let Some(collection) = &member.collection {
+                members
+                    .entry(collection.to_ascii_lowercase())
+                    .or_insert(member);
+            }
+        }
+        for extension in self.extensions.values() {
+            if extension.target != format!("aggregate:{aggregate_id}") {
+                continue;
+            }
+            for member in &extension.members {
+                if let Some(collection) = &member.collection {
+                    members
+                        .entry(collection.to_ascii_lowercase())
+                        .or_insert(member);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for name in names {
+            let Some(member) = members.get(&name.to_ascii_lowercase()) else {
+                return Err(MetaError::new(format!(
+                    "view `{}` references unknown aggregate collection `{name}`",
+                    view.id
+                )));
+            };
+            let member_entity_id = member
+                .entity
+                .strip_prefix("entity:")
+                .unwrap_or(&member.entity);
+            if !self.entities.contains_key(member_entity_id) {
+                return Err(MetaError::new(format!(
+                    "collection `{name}` member entity `{member_entity_id}` does not exist"
+                )));
+            }
+            if member
+                .parent
+                .as_deref()
+                .is_some_and(|parent| parent != aggregate.root)
+            {
+                return Err(MetaError::new(format!(
+                    "collection `{name}` uses a non-root parent; correlated collection counts over nested members are not supported"
+                )));
+            }
+            let Some(member_binding) = self.binding_for_entity(member_entity_id, dialect)? else {
+                return Err(MetaError::new(format!(
+                    "collection `{name}` member entity `{member_entity_id}` has no binding for dialect {}",
+                    dialect.name()
+                )));
+            };
+            if member.join.member_fields.is_empty()
+                || member.join.member_fields.len() != member.join.parent_fields.len()
+            {
+                return Err(MetaError::new(format!(
+                    "collection `{name}` join requires equal non-empty member/parent fields"
+                )));
+            }
+            let mut member_columns = Vec::new();
+            let mut parent_fields = Vec::new();
+            for (member_ref, parent_ref) in member
+                .join
+                .member_fields
+                .iter()
+                .zip(&member.join.parent_fields)
+            {
+                let Some((kind, owner, field_name)) = parse_typed_field_ref(member_ref) else {
+                    return Err(MetaError::new(format!(
+                        "collection `{name}` member field reference `{member_ref}` must use <kind>:<id>#<field>"
+                    )));
+                };
+                match kind {
+                    "entity" if owner == member_entity_id => {}
+                    "entity" => {
+                        return Err(MetaError::new(format!(
+                            "collection `{name}` member field `{member_ref}` must reference member entity `{member_entity_id}`"
+                        )))
+                    }
+                    "extension" => {
+                        let Some(extension) = self.extensions.get(owner) else {
+                            return Err(MetaError::new(format!(
+                                "collection `{name}` member field `{member_ref}` references unknown extension `{owner}`"
+                            )));
+                        };
+                        if extension.target != format!("entity:{member_entity_id}") {
+                            return Err(MetaError::new(format!(
+                                "collection `{name}` member field `{member_ref}` extension does not target `{member_entity_id}`"
+                            )));
+                        }
+                    }
+                    other => {
+                        return Err(MetaError::new(format!(
+                            "collection `{name}` member field `{member_ref}` has unsupported kind `{other}`"
+                        )))
+                    }
+                }
+                let Some(field) = self.find_entity_field_def(member_entity_id, field_name) else {
+                    return Err(MetaError::new(format!(
+                        "collection `{name}` member field `{member_ref}` does not resolve"
+                    )));
+                };
+                let Some(mapping) = Self::binding_field_for(member_binding, field) else {
+                    return Err(MetaError::new(format!(
+                        "collection `{name}` member binding `{}` does not map field `{}`",
+                        member_binding.id, field.id
+                    )));
+                };
+                if mapping.expr.is_some() || mapping.json_path.is_some() {
+                    return Err(MetaError::new(format!(
+                        "collection `{name}` member join field `{}` must map to a plain physical column",
+                        field.id
+                    )));
+                }
+                let Some(column) = mapping.physical_column() else {
+                    return Err(MetaError::new(format!(
+                        "collection `{name}` member binding `{}` has no physical column for field `{}`",
+                        member_binding.id, field.id
+                    )));
+                };
+                member_columns.push(column.to_string());
+
+                let Some((pkind, powner, pfield_name)) = parse_typed_field_ref(parent_ref) else {
+                    return Err(MetaError::new(format!(
+                        "collection `{name}` parent field reference `{parent_ref}` must use <kind>:<id>#<field>"
+                    )));
+                };
+                match pkind {
+                    "entity" if powner == root_id => {}
+                    "entity" => {
+                        return Err(MetaError::new(format!(
+                            "collection `{name}` parent field `{parent_ref}` must reference aggregate root `{root_id}`"
+                        )))
+                    }
+                    "extension" => {
+                        let Some(extension) = self.extensions.get(powner) else {
+                            return Err(MetaError::new(format!(
+                                "collection `{name}` parent field `{parent_ref}` references unknown extension `{powner}`"
+                            )));
+                        };
+                        if extension.target != format!("entity:{root_id}") {
+                            return Err(MetaError::new(format!(
+                                "collection `{name}` parent field `{parent_ref}` extension does not target root `{root_id}`"
+                            )));
+                        }
+                    }
+                    other => {
+                        return Err(MetaError::new(format!(
+                            "collection `{name}` parent field `{parent_ref}` has unsupported kind `{other}`"
+                        )))
+                    }
+                }
+                let Some(parent_field) = self.find_entity_field_def(root_id, pfield_name) else {
+                    return Err(MetaError::new(format!(
+                        "collection `{name}` parent field `{parent_ref}` does not resolve"
+                    )));
+                };
+                parent_fields.push(format!("entity:{root_id}#{}", parent_field.id));
+            }
+            out.push(ResolvedSemanticCollection {
+                name: name.clone(),
+                member_entity: member.entity.clone(),
+                binding_id: Some(member_binding.id.clone()),
+                physical_relation: member_binding.relation_table_name(),
+                member_columns,
+                parent_fields,
+            });
+        }
+        Ok(out)
     }
 
     /// Resolve a table name used by SQL: physical relation resolution is the
@@ -914,6 +1205,7 @@ impl SemanticCatalogSnapshot {
                     });
                 }
             }
+            resolved.collections = self.resolve_view_collections(view, target_entity, dialect)?;
             return Ok(Some(resolved));
         }
         Ok(None)
