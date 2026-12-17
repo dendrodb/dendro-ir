@@ -845,16 +845,21 @@ impl ResolvedSemanticRelation {
             Some(observation) => {
                 let estimated_rows = observation.estimated_rows;
                 let live_rows = observation.live_rows;
-                let stats_freshness = observation.stats_freshness.or_else(|| {
-                    match (estimated_rows, live_rows) {
+                let stats_freshness = match observation.stats_freshness {
+                    Some(freshness) => Some(StatsFreshness::new(
+                        freshness.collected_rows,
+                        freshness.current_rows,
+                        threshold,
+                    )),
+                    None => match (estimated_rows, live_rows) {
                         (Some(estimated), Some(live)) => Some(StatsFreshness::new(
                             estimated,
                             live,
                             threshold,
                         )),
                         _ => None,
-                    }
-                });
+                    },
+                };
                 let stale = stats_freshness.is_some_and(|freshness| freshness.stale());
                 let usable = estimated_rows.or(live_rows).is_some() && !stale;
                 ResolvedSemanticStatistics {
