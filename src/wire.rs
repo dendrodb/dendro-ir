@@ -290,6 +290,26 @@ pub fn emit_output_to_sink(out: Output, sink: &mut dyn OutputSink) -> WireResult
     }
 }
 
+/// 拉取式预编译游标启动结果。
+///
+/// `Rows` 只表示结果列已确定，后续行通过 [`WireSession::fetch_cursor`]
+/// 按页拉取（每次 `fetch_cursor` 仅调用 [`OutputSink::row`]）；`Command`
+/// 表示语句无结果集已执行完成。
+#[derive(Debug, Clone, PartialEq)]
+pub enum CursorStart {
+    Command { tag: String, affected: u64 },
+    Rows { columns: Vec<ColumnMeta> },
+}
+
+/// `fetch_cursor` 后游标状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorPage {
+    /// 达到本次 `max_rows` 上限，仍有后续页，游标保持打开。
+    Suspended,
+    /// 结果集已耗尽，游标关闭。
+    Completed,
+}
+
 /// 预编译语句元数据（`prepare` 返回；对齐 `dendro_core::engine::PrepareMeta`）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PrepareMeta {
@@ -483,6 +503,46 @@ pub trait WireSession: Send {
     ) -> WireResult<()> {
         let out = self.exec_prepared(name, params)?;
         emit_output_to_sink(out, sink)
+    }
+
+    /// 打开拉取式预编译游标（PG portal / MySQL server cursor）。
+    ///
+    /// - `cursor` 是调用方选择的游标 id（例如 PG portal 名 / MySQL 语句游标 id）；
+    /// - 返回 `Ok(None)` 表示实现不支持拉取式游标，调用方可回退到物化路径；
+    /// - `Rows` 后必须通过 [`Self::fetch_cursor`] 逐页拉取，`Completed` 时自动关闭；
+    /// - 默认实现返回 `Ok(None)`。
+    fn open_prepared_cursor(
+        &mut self,
+        cursor: &str,
+        name: &str,
+        params: &[SqlValue],
+    ) -> WireResult<Option<CursorStart>> {
+        let _ = (cursor, name, params);
+        Ok(None)
+    }
+
+    /// 拉取游标至多 `max_rows` 行（`0` 表示不拉取行，只探测状态；
+    /// `usize::MAX` 表示拉取到耗尽），仅调用 `sink.row`。
+    ///
+    /// 达到上限且仍有剩余行返回 `Suspended`（保持游标打开）；耗尽返回
+    /// `Completed`（关闭游标）。默认实现不支持拉取式游标。
+    fn fetch_cursor(
+        &mut self,
+        cursor: &str,
+        max_rows: usize,
+        sink: &mut dyn OutputSink,
+    ) -> WireResult<CursorPage> {
+        let _ = (cursor, max_rows, sink);
+        Err(SqlError::not_supported(
+            "prepared cursor streaming is not supported by this session",
+        ))
+    }
+
+    /// 关闭游标（已完成则无操作）；未完成的游标实现应尽量排空/丢弃后
+    /// 保持底层连接可用，或在失败时将连接标记为不可复用。
+    fn close_cursor(&mut self, cursor: &str) -> WireResult<()> {
+        let _ = cursor;
+        Ok(())
     }
 
     /// 关闭预编译。
