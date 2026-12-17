@@ -92,6 +92,7 @@ fn snapshot() -> SemanticCatalogSnapshot {
                     BindingFieldDef {
                         column: Some("id".into()),
                         expr: None,
+                        json_path: None,
                     },
                 ),
                 (
@@ -99,6 +100,7 @@ fn snapshot() -> SemanticCatalogSnapshot {
                     BindingFieldDef {
                         column: Some("order_number".into()),
                         expr: None,
+                        json_path: None,
                     },
                 ),
                 (
@@ -106,6 +108,7 @@ fn snapshot() -> SemanticCatalogSnapshot {
                     BindingFieldDef {
                         column: Some("extmap".into()),
                         expr: None,
+                        json_path: None,
                     },
                 ),
             ]),
