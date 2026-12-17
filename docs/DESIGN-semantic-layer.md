@@ -591,8 +591,11 @@ write:
 
 - `target` 是实体引用；扩展字段通过目标实体的 Binding 覆盖（扩展字段的字段 ID/name
   也在 `fields` 中映射），不单独创建物理实体。
-- `fields` 的值可为物理列名，或 `{ column: <列> }` / `{ expr: <结构化 IR 对象> }`；
-  非 `derived` 字段必须在每个有效 Binding 中恰有一个值来源。
+- `fields` 的值可为物理列名，或 `{ column: <列> }` / `{ expr: <结构化 IR 对象> }`
+  / `{ column: <列>, jsonPath: <受限点分路径> }`；`jsonPath` 必须伴随物理列且不能与
+  `expr` 组合，编译为 `ResolvedSemanticColumn.json_path` 并通过 `std.json_get`
+  lowering（按目标方言发射 JSON 提取）；受限路径支持标识符与数组下标，复杂 key 路径
+  后续显式扩展；非 `derived` 字段必须在每个有效 Binding 中恰有一个值来源。
 - Binding 是唯一允许出现 `relation`/物理列名/写计划的位置；Entity/Extension 文本
   不包含物理表名。
 - 对已有表默认不要求新增物理列；若部署把某字段绑定到真实列/扩展表/索引，由部署
@@ -839,8 +842,8 @@ breaking 时返回 `semantic_compat` 拒绝激活（候选快照仍可 `activate
 
 ## 11. 非目标与后续工作
 
-- 表达式集合扩展：View `count/collection` 聚合展开、复合类型/字段组构造、JSON 路径
-  访问、扩展表 join 的通用关系计划 lowering；
+- 表达式集合扩展：View `count/collection` 聚合展开、复合类型/字段组构造、复杂 JSON
+  key 路径、扩展表 join 的通用关系计划 lowering；
 - 完整资源权限/行过滤与数据库原生 RLS/字段脱敏的 lowering 下推矩阵；
 - breaking-change 的迁移/upcast 计划生成与执行（兼容性诊断与激活拦截已实现）；
 - `dendro-cli` 统一 DB 适配层（事务性 `sync`、diff、多 scope/tenant）与审计；
