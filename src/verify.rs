@@ -542,7 +542,7 @@ fn check_typing(module: &Module, index: usize, op: &Operation) -> Result<(), Str
             if !matches!(
                 op.attrs.get("kind"),
                 Some(Attr::Str(kind))
-                    if matches!(kind.as_str(), "word" | "number" | "string" | "quoted" | "operator" | "punct" | "other")
+                    if matches!(kind.as_str(), "word" | "number" | "string" | "quoted" | "operator" | "punct" | "comment" | "other")
             ) {
                 return fail("std.syntax_token needs kind=word|number|string|quoted|operator|punct|other".to_string());
             }
