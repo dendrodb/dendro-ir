@@ -326,6 +326,10 @@ pub struct BindingFieldDef {
     pub column: Option<String>,
     #[serde(default)]
     pub expr: Option<SemanticExpr>,
+    /// Optional dot-separated JSON path inside the physical column
+    /// (requires `column`; scalar extraction uses `std.json_get`).
+    #[serde(default)]
+    pub json_path: Option<String>,
 }
 
 impl BindingFieldDef {
@@ -515,6 +519,9 @@ pub struct ResolvedSemanticColumn {
     /// Structured expression for derived fields or Binding `expr` mappings.
     #[serde(default)]
     pub expr: Option<SemanticExpr>,
+    /// Optional JSON path extracted from `physical_column`.
+    #[serde(default)]
+    pub json_path: Option<String>,
     #[serde(default)]
     pub type_name: String,
     pub kind: ResolvedColumnKind,
@@ -681,6 +688,7 @@ impl SemanticCatalogSnapshot {
                     .map(|(_, value)| value)
             });
             let physical_column = binding_field.and_then(|bf| bf.physical_column()).map(str::to_string);
+            let json_path = binding_field.and_then(|bf| bf.json_path.clone());
             let expr = if field.derived.is_some() {
                 field.derived.clone()
             } else {
@@ -706,6 +714,7 @@ impl SemanticCatalogSnapshot {
                 aliases: field.aliases.clone(),
                 physical_column,
                 expr,
+                json_path,
                 type_name: field.type_name.clone(),
                 kind: column_kind,
                 writable: field.writable,
@@ -869,6 +878,7 @@ impl SemanticCatalogSnapshot {
                     aliases: field.aliases.clone(),
                     physical_column: None,
                     expr: field.derived.clone(),
+                    json_path: None,
                     type_name: field.type_name.clone(),
                     kind: ResolvedColumnKind::View,
                     writable: field.writable,
@@ -895,6 +905,7 @@ impl SemanticCatalogSnapshot {
                         aliases: field.aliases.clone(),
                         physical_column: None,
                         expr: field.derived.clone(),
+                        json_path: None,
                         type_name: field.type_name.clone(),
                         kind: ResolvedColumnKind::View,
                         writable: field.writable,
