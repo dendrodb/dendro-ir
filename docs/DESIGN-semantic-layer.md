@@ -591,10 +591,17 @@ scope:
   dialect: pg
   deployment: prod
 relation: public.orders
+joins:
+  - id: esg
+    relation: public.order_esg
+    kind: left                 # left（默认）| inner
+    on:
+      - { left: id, right: order_id }
+      - { left: tenant_id, right: tenant_id }
 fields:
   id: id
   order_no: order_number
-  eco_level: extmap
+  eco_level: { join: esg, column: eco_level }
 write:
   # 可选；缺失时 binding 映射的可写字段激活失败（字段默认 writable=false）
   op: update
@@ -605,10 +612,20 @@ write:
 - `target` 是实体引用；扩展字段通过目标实体的 Binding 覆盖（扩展字段的字段 ID/name
   也在 `fields` 中映射），不单独创建物理实体。
 - `fields` 的值可为物理列名，或 `{ column: <列> }` / `{ expr: <结构化 IR 对象> }`
-  / `{ column: <列>, jsonPath: <受限点分路径> }`；`jsonPath` 必须伴随物理列且不能与
-  `expr` 组合，编译为 `ResolvedSemanticColumn.json_path` 并通过 `std.json_get`
-  lowering（按目标方言发射 JSON 提取）；受限路径支持标识符与数组下标，复杂 key 路径
-  后续显式扩展；非 `derived` 字段必须在每个有效 Binding 中恰有一个值来源。
+  / `{ column: <列>, jsonPath: <受限点分路径> }` / `{ join: <join-id>, column: <列>,
+  jsonPath?: <路径> }`；`jsonPath` 必须伴随物理列且不能与 `expr` 组合，编译为
+  `ResolvedSemanticColumn.json_path` 并通过 `std.json_get` lowering（按目标方言发射
+  JSON 提取）；受限路径支持标识符与数组下标，复杂 key 路径后续显式扩展；非
+  `derived` 字段必须在每个有效 Binding 中恰有一个值来源。
+- `joins` 是 Binding 内的可复用结构化物理关系计划：`id` 唯一、`relation` 只在此处
+  引用物理 relation、`kind ∈ {left, inner}`（默认 left）、`on` 为非空且不重复的
+  `{ left: base-column, right: joined-column }` 物理列等值对。join 字段要求 `column`
+  且不能与 `expr` 组合；解析结果记录在 `ResolvedColumnJoin { join_id, relation,
+  kind, on }`。lowering 仅对查询实际引用的 join 计划懒展开：构造 joined `std.scan`、
+  `std.compare`/`std.logic` ON 条件与 `std.join(kind)`，同一 join 多字段共享一次，
+  生成 alias 避开已有 qualifier；`std.join` 结果替换原 scan 使用以保持 SSA
+  dominance，emitter 生成标准 LEFT JOIN/JOIN。未使用的 join 不发射；多跳 join 链及
+  join 后聚合/多对多展开仍为后续扩展。
 - Binding 是唯一允许出现 `relation`/物理列名/写计划的位置；Entity/Extension 文本
   不包含物理表名。
 - 对已有表默认不要求新增物理列；若部署把某字段绑定到真实列/扩展表/索引，由部署
@@ -860,7 +877,8 @@ breaking 时返回 `semantic_compat` 拒绝激活（候选快照仍可 `activate
 ## 11. 非目标与后续工作
 
 - 表达式集合扩展：join 后多列 collection 展开/交叉集合、复合类型多列/嵌套成员物理
-  展开、复杂 JSON key 路径、扩展表 join 的通用关系计划 lowering；
+  展开、复杂 JSON key 路径、扩展表 join 的多跳/聚合关系计划（当前已支持单层
+  base↔joined 扩展表 left/inner join）；
 - 完整资源权限/行过滤与数据库原生 RLS/字段脱敏的 lowering 下推矩阵；
 - breaking-change 的显式 upcast/migration 执行器（`build_migration_plan` 计划生成与
   诊断已实现，不执行 DDL/DML）；
