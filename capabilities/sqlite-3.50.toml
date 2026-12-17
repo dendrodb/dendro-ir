@@ -74,3 +74,6 @@
 "duckdb.struct_literal" = "unsupported"
 "duckdb.map_literal" = "unsupported"
 "duckdb.lambda" = "unsupported"
+"std.encoding_style" = "native"
+"std.syntax_node" = "native"
+"std.syntax_token" = "native"

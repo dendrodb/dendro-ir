@@ -387,6 +387,38 @@ def Nested : Std_Op<"nested", [Pure]> {
 }
 
 // ---------------------------------------------------------------------------
+// Source encoding / style IR (diagnostic byte2byte e2e scaffold)
+// ---------------------------------------------------------------------------
+
+def EncodingStyle : Std_Op<"encoding_style", [Pure]> {
+  // Type-preserving wrapper carrying exact source text encoding details as
+  // structured chunks (`chunk.<i>.kind` + `chunk.<i>.text`).  This is a
+  // diagnostic/e2e scaffold proving the IR channel preserves every byte; it
+  // is removed in one nanopass step (`dendro_ir::encoding::strip_encoding_style`)
+  // before optimization/execution.  It never stores one `raw_sql` string.
+  let arguments = (ins Any:$input, StrAttr:$dialect, StrAttr:$profile,
+                    StrAttr:$strategy, I64Attr:$chunk_count);
+  let results = (outs Any:$result);
+  let assemblyFormat = "$input attr-dict `:` type($result)";
+}
+
+def SyntaxNode : Std_Op<"syntax_node", [Pure]> {
+  // Structured fallback syntax-tree node for parser-accepted statements whose
+  // semantic lowering is not yet mapped; children are nested syntax nodes or
+  // tokens in source order.
+  let arguments = (ins Variadic<Any>:$children, StrAttr:$kind);
+  let results = (outs Any:$result);
+  let assemblyFormat = "$children attr-dict `:` type($result)";
+}
+
+def SyntaxToken : Std_Op<"syntax_token", [Pure]> {
+  // Lexical leaf of the fallback syntax tree.
+  let arguments = (ins StrAttr:$kind, StrAttr:$text);
+  let results = (outs Any:$result);
+  let assemblyFormat = "attr-dict `:` type($result)";
+}
+
+// ---------------------------------------------------------------------------
 // Control flow
 // ---------------------------------------------------------------------------
 

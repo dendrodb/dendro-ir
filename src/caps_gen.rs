@@ -3,15 +3,15 @@
 // Source of truth: `crates/dendro-ir/capabilities/*.toml`.  Regenerate after
 // every capability change; `regen-caps --check` (run by the test suite) fails on drift.
 //
-// source_hash: 0xaec83427
-//   capabilities/duckdb-2.0.1.toml: 0xf4fdaaee
-//   capabilities/mysql-8.0.toml: 0x3b81a4be
-//   capabilities/pg-16.toml: 0xbd6cd758
-//   capabilities/sqlite-3.50.toml: 0x3bed5930
+// source_hash: 0x26d8ffb9
+//   capabilities/duckdb-2.0.1.toml: 0xcb4e9b33
+//   capabilities/mysql-8.0.toml: 0x87970163
+//   capabilities/pg-16.toml: 0x8cc285fd
+//   capabilities/sqlite-3.50.toml: 0x4067ea15
 
 use crate::caps::{Capability, LossKind, Support, TargetProfile};
 
-pub const SOURCE_HASH: u32 = 0xaec83427;
+pub const SOURCE_HASH: u32 = 0x26d8ffb9;
 
 // Layout is owned by the generator so `--check` can compare bytes exactly.
 #[rustfmt::skip]
@@ -54,6 +54,7 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "std.cte", support: Support::Native },
             Capability { op: "std.distinct", support: Support::Native },
             Capability { op: "std.distinct_on", support: Support::Native },
+            Capability { op: "std.encoding_style", support: Support::Native },
             Capability { op: "std.expr", support: Support::Native },
             Capability { op: "std.field", support: Support::Native },
             Capability { op: "std.filter", support: Support::Native },
@@ -79,6 +80,8 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "std.scan", support: Support::Native },
             Capability { op: "std.setop", support: Support::Native },
             Capability { op: "std.sort", support: Support::Native },
+            Capability { op: "std.syntax_node", support: Support::Native },
+            Capability { op: "std.syntax_token", support: Support::Native },
             Capability { op: "std.upsert", support: Support::Native },
             Capability { op: "std.values", support: Support::Native },
         ],
@@ -121,6 +124,7 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "std.cte", support: Support::Native },
             Capability { op: "std.distinct", support: Support::Native },
             Capability { op: "std.distinct_on", support: Support::Native },
+            Capability { op: "std.encoding_style", support: Support::Native },
             Capability { op: "std.expr", support: Support::Native },
             Capability { op: "std.field", support: Support::Native },
             Capability { op: "std.filter", support: Support::Native },
@@ -146,6 +150,8 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "std.scan", support: Support::Native },
             Capability { op: "std.setop", support: Support::Native },
             Capability { op: "std.sort", support: Support::Native },
+            Capability { op: "std.syntax_node", support: Support::Native },
+            Capability { op: "std.syntax_token", support: Support::Native },
             Capability { op: "std.upsert", support: Support::Exact("mysql.on_duplicate_key_update") },
             Capability { op: "std.values", support: Support::Native },
         ],
@@ -188,6 +194,7 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "std.cte", support: Support::Native },
             Capability { op: "std.distinct", support: Support::Native },
             Capability { op: "std.distinct_on", support: Support::Native },
+            Capability { op: "std.encoding_style", support: Support::Native },
             Capability { op: "std.expr", support: Support::Native },
             Capability { op: "std.field", support: Support::Native },
             Capability { op: "std.filter", support: Support::Native },
@@ -213,6 +220,8 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "std.scan", support: Support::Native },
             Capability { op: "std.setop", support: Support::Native },
             Capability { op: "std.sort", support: Support::Native },
+            Capability { op: "std.syntax_node", support: Support::Native },
+            Capability { op: "std.syntax_token", support: Support::Native },
             Capability { op: "std.upsert", support: Support::Exact("pg.insert_on_conflict") },
             Capability { op: "std.values", support: Support::Native },
         ],
@@ -255,6 +264,7 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "std.cte", support: Support::Native },
             Capability { op: "std.distinct", support: Support::Native },
             Capability { op: "std.distinct_on", support: Support::Native },
+            Capability { op: "std.encoding_style", support: Support::Native },
             Capability { op: "std.expr", support: Support::Native },
             Capability { op: "std.field", support: Support::Native },
             Capability { op: "std.filter", support: Support::Native },
@@ -280,6 +290,8 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "std.scan", support: Support::Native },
             Capability { op: "std.setop", support: Support::Native },
             Capability { op: "std.sort", support: Support::Native },
+            Capability { op: "std.syntax_node", support: Support::Native },
+            Capability { op: "std.syntax_token", support: Support::Native },
             Capability { op: "std.upsert", support: Support::Exact("sqlite.on_conflict") },
             Capability { op: "std.values", support: Support::Native },
         ],

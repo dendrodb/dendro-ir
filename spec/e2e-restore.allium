@@ -1,0 +1,117 @@
+-- allium: 3
+-- e2e-restore.allium
+--
+-- Normative contract for stage-1 SQL e2e restoration (byte2byte primary,
+-- structural and result modes scaffolded) and the dedicated encoding-style IR
+-- plus single-step nanopass removal.
+
+value RestoreStrategy { kind: byte2byte | structural | result }
+value EncodingChunkKind {
+    kind: space | line_comment | block_comment | hint_comment | word |
+          number | string | quoted | operator | punct | other
+}
+value SyntaxTokenKind {
+    kind: word | number | string | quoted | operator | punct | other
+}
+
+entity EncodingChunk {
+    kind: EncodingChunkKind
+    text: String
+    ordinal: Integer
+}
+
+entity EncodingStyle {
+    dialect: String
+    profile: String
+    strategy: RestoreStrategy
+    chunk_count: Integer
+    chunks: List<EncodingChunk>
+}
+
+entity RestoreRequest {
+    dialect: String
+    profile: String
+    strategy: RestoreStrategy
+    original_sql: String
+}
+
+entity SyntaxToken {
+    kind: SyntaxTokenKind
+    text: String
+}
+
+entity RestoredSql {
+    strategy: RestoreStrategy
+    original_sql: String
+    sql: String
+}
+
+entity StrippedModule {
+    encoding_ops_remaining: Integer
+    semantic_root_preserved: Boolean
+}
+
+entity CorpusReport {
+    strategy: RestoreStrategy
+    total: Integer
+    supported: Integer
+    emitted: Integer
+    explicit_unsupported: Integer
+    parse_error: Integer
+    silent_loss: Integer
+}
+
+rule RestoreRequestIsWellFormed {
+    when: request: RestoreRequest.created
+    ensures: request.dialect != "" and request.original_sql != ""
+}
+
+rule SyntaxTokenIsNonEmpty {
+    when: token: SyntaxToken.created
+    ensures: token.text != ""
+}
+
+rule EncodingStyleCarriesChunks {
+    when: style: EncodingStyle.created
+    ensures: style.chunk_count >= 1
+}
+
+rule Byte2ByteIsByteExact {
+    when: restored: RestoredSql.created
+    ensures: restored.strategy != byte2byte or restored.sql = restored.original_sql
+}
+
+rule StructuralModeIsEncodingFree {
+    when: restored: RestoredSql.created
+    ensures: restored.strategy != structural or restored.sql != ""
+}
+
+rule EncodingStripRemovesAllStyleOps {
+    when: stripped: StrippedModule.created
+    ensures: stripped.encoding_ops_remaining = 0 and stripped.semantic_root_preserved = true
+}
+
+rule CorpusReportClassifiesEveryRow {
+    when: report: CorpusReport.created
+    ensures: report.total = report.supported + report.explicit_unsupported + report.parse_error + report.silent_loss
+}
+
+rule CorpusGateIsSilentLossFree {
+    when: report: CorpusReport.created
+    ensures: report.silent_loss = 0
+}
+
+rule Byte2ByteFullDatasetHasNoExplicitUnsupported {
+    when: report: CorpusReport.created
+    ensures: report.strategy != byte2byte or report.explicit_unsupported = 0
+}
+
+rule AllParsedRowsAreSupportedOrParseErrors {
+    when: report: CorpusReport.created
+    ensures: report.strategy != byte2byte or report.total = report.supported + report.parse_error
+}
+
+rule EmittedCoversSupportedRows {
+    when: report: CorpusReport.created
+    ensures: report.emitted >= report.supported
+}

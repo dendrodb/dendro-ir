@@ -33,7 +33,7 @@
 **硬约束**：`std.field` 必须接 relation；列引用不再是无源 `std.column`。
 关系值的列类型由 `!rel` 携带，verifier 才能检查列存在性与类型。
 
-## 2. std op 集合（55 个）
+## 2. std op 集合（58 个）
 
 ### 2.1 关系/结构
 
@@ -111,6 +111,8 @@ int 也可能是 text，`NULL` 没有类型）。`types` 是按列顺序的逗�
 | `std.comment` | `Any` | 与输入同类型 | `kind` (`line_dash`/`line_hash`/`block`/`hint_block`), `text`, `placement` (`before`/`after`) |
 | `mysql.optimizer_hint`（方言通道） | `Any` | 与输入同类型 | `text` 等；MySQL `/*+ ... */` 保留为方言节点，不混入 `std.comment` |
 | `duckdb.qualify` / `duckdb.pivot` / `duckdb.unpivot` / `duckdb.star` / `duckdb.option` / `duckdb.try_cast` / `duckdb.interval` / `duckdb.list_literal` / `duckdb.struct_literal` / `duckdb.map_literal` / `duckdb.lambda`（方言通道） | 按 op 声明（关系/标量） | 按 op 声明 | DuckDB 语义扩展的结构化 op；`duckdb.option` 保留 `from_first`/`group_by_all`/`order_by_all`/`limit_percent` 等影响重构的选项 |
+| `std.encoding_style` | `Any` | 同输入类型 | `dialect`/`profile`/`strategy`/`chunk_count` + `chunk.<i>.kind`/`chunk.<i>.text`；byte2byte e2e 的文本编码细节（空格/注释/词素拼写），**禁止 raw_sql 单串**；可由 `dendro_ir::encoding::strip_encoding_style` 单步完全移除 |
+| `std.syntax_node` / `std.syntax_token` | node: variadic children；token: — | `Any` | 语义 lowering 尚未覆盖语句的结构化 fallback 语法树；纯结构节点，无 raw SQL |
 | `duckdb.rule` / `duckdb.token` / `duckdb.trivia`（方言通道） | 规则：variadic children；token/trivia：— | `Any` | `rule` / `kind`+`text` / `kind`+`text`+`before_token`；用于尚未建模为语义 op 的 DuckDB 专有语法树（存 grammar rule 与 token 载荷，不存整句原始 SQL）和注释锚点 |
 
 `duckdb.*` 注册在 `ops/duckdb.td`，`regen-ops` 扩展支持方言属性（`StrAttr`/`I64Attr`/`BoolAttr`/`ListAttr`），capability 表为 `capabilities/duckdb-2.0.1.toml`。
@@ -231,9 +233,9 @@ pretty form 由 `assemblyFormat` 生成 printer；canonical 仍是 generic。
 
 ## 8. 实施状态
 
-- `tools/tblgen/std.td`：55 个 std op，已由 `llvm-tblgen` 解析。
+- `tools/tblgen/std.td`：58 个 std op，已由 `llvm-tblgen` 解析。
 - `tools/tblgen/fixtures/std.json`：JSON 快照。
-- `src/schema_std_gen.rs`：`dendro-ir` 后端生成并编译（含 `std.comment`/
+- `src/schema_std_gen.rs`：`dendro-ir` 后端生成并编译（含 `std.comment`/`std.encoding_style`/`std.syntax_node`/`std.syntax_token`/
   `std.neg`/`std.pos`）；能力表 `capabilities/*.toml` 注册 native。
 - `tests/std_schema.rs`：relational core、field/relation、structured attrs、
   region、DML/token/terminator 断言。

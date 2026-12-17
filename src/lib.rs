@@ -24,6 +24,7 @@ pub mod columnar;
 pub mod connectors;
 pub mod cost;
 pub mod crypto;
+pub mod encoding;
 pub mod exchange;
 pub mod disk;
 pub mod exec_plan;
@@ -92,6 +93,7 @@ pub mod workload;
 pub use caps::{lookup_target, LossKind, Support, TargetProfile};
 pub use channel::{channel_of_op, check_channel, Channel, Dialect};
 pub use compat::{compatible, Compatibility};
+pub use encoding::strip_encoding_style;
 pub use legalize::{
     legalize, legalize_apply, HintDisposition, HintFallback, LegalizeError, MigrationError,
     MigrationPolicy, MigrationReport, MigrationStep, OnIncompatible,

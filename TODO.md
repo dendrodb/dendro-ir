@@ -162,6 +162,12 @@
     `capabilities/duckdb-2.0.1.toml` 与 `tests/duckdb_dialect.rs`；regen-ops
     支持方言属性声明，regen-ops/regen-caps `--check` 字节一致；`duckdb.option`
     调整为类型保持 `Any` wrapper 并在 verifier 校验。
+  - [x] 2026-12-17 全量 e2e 编码风格 IR：`std.encoding_style`（结构化 chunk、
+    禁 raw_sql、verifier 类型保持/策略/chunk 校验）、`std.syntax_node`/
+    `std.syntax_token` 结构化 fallback 语法树、`Module::compact_live` 与
+    `strip_encoding_style` 单步 nanopass；4 目标 capability native；
+    `spec/e2e-restore.allium` 通过 `allium check/analyse` 零诊断；58 std ops
+    regen 字节一致。
   - [ ] 剩余：AST/IR/wire 显式版本字段 + 三方 conformance 矩阵。
   - 验收：AST/IR/wire 版本字段 + 三方 rev 对齐 + conformance 矩阵 + lowering 迁移完成。
 

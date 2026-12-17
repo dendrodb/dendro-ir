@@ -197,3 +197,12 @@ allium analyse spec/*.allium             # findings []
     ListAttr` 生成 `OpInfo.attrs`；`tests/duckdb_dialect.rs`。
   - 证据：`regen-ops --check` / `regen-caps --check` 字节一致；`allium check`
     对 `spec/sql-frontend.allium`（含 duckdb 方言与 profile 说明）零 error/warning。
+
+- [x] **A21 — 文本编码风格 IR 与单步移除 nanopass**（2026-12-17）
+  - `std.encoding_style` 类型保持 wrapper，chunk 化保存所有字节（space/comment/
+    word/number/string/quoted/operator/punct/other），verifier 拒绝 `raw_sql`
+    单串属性与控制字符策略；`std.syntax_node`/`std.syntax_token` 作为语义
+    lowering 未覆盖语句的结构化 fallback；`Module::compact_live` +
+    `dendro_ir::encoding::strip_encoding_style` 在单个编译步骤彻底删除风格
+    op/值并保留语义 root；4 target capability native；`spec/e2e-restore.allium`
+    规范化 byte2byte/structural/result 三策略与语料门禁不变量；`tests/encoding_style.rs`。

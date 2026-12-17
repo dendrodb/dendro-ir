@@ -459,6 +459,126 @@ impl Module {
     pub fn erase_op(&mut self, op: OpId) -> bool {
         self.remove_op_from_block(op)
     }
+
+    /// Compact the arenas to reachable operations and live values, returning
+    /// the remapped requested root value.  Used by nanopass cleanup steps such
+    /// as encoding-style stripping so removed diagnostic ops/values do not
+    /// linger as dead arena entries.
+    pub fn compact_live(&mut self, root: ValueId) -> ValueId {
+        let live_ops = self.ops_in_order();
+        let mut op_map = vec![u32::MAX; self.ops.len()];
+        for (new_index, old) in live_ops.iter().enumerate() {
+            op_map[old.0 as usize] = new_index as u32;
+        }
+        let mut live_values = vec![false; self.values.len()];
+        for &value in &root_chain(&live_ops, self, root) {
+            if let Some(slot) = live_values.get_mut(value.0 as usize) {
+                *slot = true;
+            }
+        }
+        for func in &self.functions {
+            for &arg in &func.args {
+                if let Some(slot) = live_values.get_mut(arg.0 as usize) {
+                    *slot = true;
+                }
+            }
+        }
+        for block in &self.blocks {
+            for &arg in &block.args {
+                if let Some(slot) = live_values.get_mut(arg.0 as usize) {
+                    *slot = true;
+                }
+            }
+        }
+        for old in &live_ops {
+            let op = &self.ops[old.0 as usize];
+            for &value in op.operands.iter().chain(op.results.iter()) {
+                if let Some(slot) = live_values.get_mut(value.0 as usize) {
+                    *slot = true;
+                }
+            }
+        }
+        let mut value_map = vec![u32::MAX; self.values.len()];
+        let mut new_values = Vec::new();
+        for (old_index, value) in self.values.iter().enumerate() {
+            if !live_values.get(old_index).copied().unwrap_or(false) {
+                continue;
+            }
+            let new_index = new_values.len() as u32;
+            value_map[old_index] = new_index;
+            let mut cloned = value.clone();
+            if let ValueDef::Op { op, index } = cloned.def {
+                let mapped = op_map.get(op.0 as usize).copied().unwrap_or(u32::MAX);
+                if mapped != u32::MAX {
+                    cloned.def = ValueDef::Op {
+                        op: OpId(mapped),
+                        index,
+                    };
+                }
+            }
+            new_values.push(cloned);
+        }
+        let map_value = |value: ValueId, value_map: &[u32]| {
+            let mapped = value_map
+                .get(value.0 as usize)
+                .copied()
+                .unwrap_or(u32::MAX);
+            if mapped == u32::MAX {
+                value
+            } else {
+                ValueId(mapped)
+            }
+        };
+        let mut new_ops = Vec::with_capacity(live_ops.len());
+        for old in &live_ops {
+            let mut cloned = self.ops[old.0 as usize].clone();
+            cloned.operands = cloned
+                .operands
+                .into_iter()
+                .map(|v| map_value(v, &value_map))
+                .collect();
+            cloned.results = cloned
+                .results
+                .into_iter()
+                .map(|v| map_value(v, &value_map))
+                .collect();
+            new_ops.push(cloned);
+        }
+        for func in &mut self.functions {
+            func.args = func
+                .args
+                .drain(..)
+                .map(|v| map_value(v, &value_map))
+                .collect();
+        }
+        for block in &mut self.blocks {
+            block.args = block
+                .args
+                .drain(..)
+                .map(|v| map_value(v, &value_map))
+                .collect();
+            block.ops = block
+                .ops
+                .iter()
+                .filter_map(|op| {
+                    let mapped = op_map.get(op.0 as usize).copied().unwrap_or(u32::MAX);
+                    (mapped != u32::MAX).then_some(OpId(mapped))
+                })
+                .collect();
+            block.terminator = block.terminator.and_then(|op| {
+                let mapped = op_map.get(op.0 as usize).copied().unwrap_or(u32::MAX);
+                (mapped != u32::MAX).then_some(OpId(mapped))
+            });
+        }
+        self.ops = new_ops;
+        self.values = new_values;
+        map_value(root, &value_map)
+    }
+}
+
+fn root_chain(live_ops: &[OpId], module: &Module, root: ValueId) -> Vec<ValueId> {
+    let _ = (live_ops, module);
+    vec![root]
 }
 
 /// A name is a terminator iff the op definition declares the `Terminator`

@@ -263,6 +263,12 @@ fn check_ops(
                 )));
             }
         }
+        if op.attrs.keys().any(|key| key == "raw_sql" || key.starts_with("raw_sql.")) {
+            errors.push(VerifyError::new(format!(
+                "op {i} ({}): raw_sql replay attributes are forbidden; encode text details structurally",
+                op.name
+            )));
+        }
         let Some(info) = lookup_op(&op.name) else {
             errors.push(VerifyError::new(format!(
                 "op {i} ({}): not registered; std ops live in tools/tblgen/std.td \
@@ -482,6 +488,66 @@ fn check_typing(module: &Module, index: usize, op: &Operation) -> Result<(), Str
                 {
                     return fail(format!("{function} argument must be comparable, got {ty:?}"));
                 }
+            }
+            Ok(())
+        }
+        "std.encoding_style" => {
+            let input = op.operands.first().map(|value| module.value_type(*value));
+            let output = op.results.first().map(|value| module.value_type(*value));
+            if let (Some(input), Some(output)) = (input, output) {
+                if input != output {
+                    return fail(format!(
+                        "std.encoding_style must preserve its input type, got {input:?} -> {output:?}"
+                    ));
+                }
+            }
+            for key in ["dialect", "profile", "strategy"] {
+                if !matches!(op.attrs.get(key), Some(Attr::Str(text)) if !text.is_empty()) {
+                    return fail(format!("std.encoding_style needs non-empty `{key}` attribute"));
+                }
+            }
+            if !matches!(op.attrs.get("strategy"), Some(Attr::Str(strategy)) if matches!(strategy.as_str(), "byte2byte" | "structural" | "result")) {
+                return fail("std.encoding_style strategy must be byte2byte|structural|result".to_string());
+            }
+            let chunks = match op.attrs.get("chunk_count") {
+                Some(Attr::Int(value)) if *value >= 1 => *value as usize,
+                Some(Attr::Int(_)) => return fail("std.encoding_style chunk_count must be >= 1".to_string()),
+                _ => return fail("std.encoding_style needs an integer chunk_count".to_string()),
+            };
+            for index in 0..chunks {
+                let kind = match op.attrs.get(&format!("chunk.{index}.kind")) {
+                    Some(Attr::Str(kind)) => kind.as_str(),
+                    _ => return fail(format!("std.encoding_style missing chunk.{index}.kind")),
+                };
+                if !matches!(
+                    kind,
+                    "space" | "line_comment" | "block_comment" | "hint_comment" | "word"
+                        | "number" | "string" | "quoted" | "operator" | "punct" | "other"
+                ) {
+                    return fail(format!("std.encoding_style invalid chunk.{index}.kind `{kind}`"));
+                }
+                if !matches!(op.attrs.get(&format!("chunk.{index}.text")), Some(Attr::Str(_))) {
+                    return fail(format!("std.encoding_style missing chunk.{index}.text"));
+                }
+            }
+            Ok(())
+        }
+        "std.syntax_node" => {
+            if !matches!(op.attrs.get("kind"), Some(Attr::Str(kind)) if !kind.is_empty()) {
+                return fail("std.syntax_node needs a non-empty `kind` attribute".to_string());
+            }
+            Ok(())
+        }
+        "std.syntax_token" => {
+            if !matches!(
+                op.attrs.get("kind"),
+                Some(Attr::Str(kind))
+                    if matches!(kind.as_str(), "word" | "number" | "string" | "quoted" | "operator" | "punct" | "other")
+            ) {
+                return fail("std.syntax_token needs kind=word|number|string|quoted|operator|punct|other".to_string());
+            }
+            if !matches!(op.attrs.get("text"), Some(Attr::Str(text)) if !text.is_empty()) {
+                return fail("std.syntax_token needs a non-empty `text` attribute".to_string());
             }
             Ok(())
         }

@@ -5,11 +5,12 @@
 
 use std::process::Command;
 
-const SPECS: [&str; 4] = [
+const SPECS: [&str; 5] = [
     "spec/logical.allium",
     "spec/execution.allium",
     "spec/wire.allium",
     "spec/sql-frontend.allium",
+    "spec/e2e-restore.allium",
 ];
 
 fn allium(command: &str, spec: &str) -> Option<String> {

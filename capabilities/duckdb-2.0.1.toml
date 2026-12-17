@@ -75,3 +75,6 @@
 "duckdb.struct_literal" = "native"
 "duckdb.map_literal" = "native"
 "duckdb.lambda" = "native"
+"std.encoding_style" = "native"
+"std.syntax_node" = "native"
+"std.syntax_token" = "native"
