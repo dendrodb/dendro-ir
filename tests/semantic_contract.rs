@@ -86,6 +86,7 @@ fn snapshot() -> SemanticCatalogSnapshot {
                 tenant: None,
             },
             relation: "orders".into(),
+            joins: BTreeMap::new(),
             fields: BTreeMap::from([
                 (
                     "id".into(),
@@ -93,6 +94,7 @@ fn snapshot() -> SemanticCatalogSnapshot {
                         column: Some("id".into()),
                         expr: None,
                         json_path: None,
+                        join: None,
                     },
                 ),
                 (
@@ -101,6 +103,7 @@ fn snapshot() -> SemanticCatalogSnapshot {
                         column: Some("order_number".into()),
                         expr: None,
                         json_path: None,
+                        join: None,
                     },
                 ),
                 (
@@ -109,6 +112,7 @@ fn snapshot() -> SemanticCatalogSnapshot {
                         column: Some("extmap".into()),
                         expr: None,
                         json_path: None,
+                        join: None,
                     },
                 ),
             ]),
@@ -317,6 +321,7 @@ fn collection_snapshot() -> SemanticCatalogSnapshot {
         target: target.into(),
         scope: BindingScope::default(),
         relation: relation.into(),
+        joins: BTreeMap::new(),
         fields: mappings
             .iter()
             .map(|(field_id, column)| {
@@ -326,6 +331,7 @@ fn collection_snapshot() -> SemanticCatalogSnapshot {
                         column: Some((*column).to_string()),
                         expr: None,
                         json_path: None,
+                        join: None,
                     },
                 )
             })
@@ -383,4 +389,57 @@ fn view_collection_count_resolves_member_binding_and_join() {
         .resolve_relation("sales_order_form", Dialect::Pg)
         .expect_err("missing member binding fails closed");
     assert!(err.message.contains("has no binding for dialect pg"), "{err}");
+}
+
+#[test]
+fn binding_extension_table_join_resolves_column_join_metadata() {
+    let mut snapshot = snapshot();
+    let binding = snapshot
+        .bindings
+        .get_mut("prod.pg.sales_order")
+        .expect("binding");
+    binding.joins.insert(
+        "esg".into(),
+        BindingJoinDef {
+            id: "esg".into(),
+            relation: "order_esg".into(),
+            kind: BindingJoinKind::Left,
+            on: vec![BindingJoinColumnPair {
+                left: "id".into(),
+                right: "order_id".into(),
+            }],
+        },
+    );
+    let eco_mapping = binding.fields.get_mut("eco_level").expect("eco mapping");
+    eco_mapping.column = Some("eco_level".into());
+    eco_mapping.join = Some("esg".into());
+
+    let resolved = snapshot
+        .resolve_relation("sales_order", Dialect::Pg)
+        .expect("resolve")
+        .expect("entity resolves");
+    let eco = resolved.column("eco_level").expect("eco column");
+    assert_eq!(eco.physical_column.as_deref(), Some("eco_level"));
+    let join = eco.join.as_ref().expect("resolved join");
+    assert_eq!(join.join_id, "esg");
+    assert_eq!(join.relation.name, "order_esg");
+    assert_eq!(join.kind, BindingJoinKind::Left);
+    assert_eq!(
+        join.on,
+        vec![BindingJoinColumnPair {
+            left: "id".into(),
+            right: "order_id".into()
+        }]
+    );
+
+    let mut missing_join = snapshot;
+    let binding = missing_join
+        .bindings
+        .get_mut("prod.pg.sales_order")
+        .expect("binding");
+    binding.fields.get_mut("eco_level").expect("eco").join = Some("missing".into());
+    let err = missing_join
+        .resolve_relation("sales_order", Dialect::Pg)
+        .expect_err("unknown join must fail closed");
+    assert!(err.message.contains("unknown join `missing`"), "{err}");
 }

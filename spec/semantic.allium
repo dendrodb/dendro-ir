@@ -141,10 +141,25 @@ entity BindingScope {
     tenant: String?
 }
 
+value BindingJoinKind { kind: left | inner }
+
+entity BindingJoinColumnPair {
+    left: String
+    right: String
+}
+
+entity BindingJoinDef {
+    id: String
+    relation: String
+    kind: BindingJoinKind
+    on: List<BindingJoinColumnPair>
+}
+
 entity BindingFieldDef {
     column: String?
     expr: SemanticExpr?
     json_path: String?
+    join: String?
 }
 
 entity BindingDef {
@@ -152,6 +167,7 @@ entity BindingDef {
     target: String
     scope: BindingScope
     relation: String
+    joins: List<BindingJoinDef>
     fields: List<BindingFieldDef>
     write: SemanticExpr?
     annotations: List<String>
@@ -199,6 +215,13 @@ entity SemanticCatalogSnapshot {
     provenance: List<String>
 }
 
+entity ResolvedColumnJoin {
+    join_id: String
+    relation: String
+    kind: BindingJoinKind
+    on: List<BindingJoinColumnPair>
+}
+
 entity ResolvedSemanticColumn {
     field_id: String
     logical_name: String
@@ -206,6 +229,7 @@ entity ResolvedSemanticColumn {
     physical_column: String?
     expr: SemanticExpr?
     json_path: String?
+    join: ResolvedColumnJoin?
     type_name: String
     kind: ResolvedColumnKind
     writable: Boolean
@@ -303,6 +327,16 @@ rule BindingTargetsEntity {
 rule BindingHasPhysicalRelation {
     when: binding: BindingDef.created
     ensures: binding.relation != ""
+}
+
+rule BindingJoinHasPhysicalRelationAndOn {
+    when: join: BindingJoinDef.created
+    ensures: join.id != "" and join.relation != "" and join.on.count >= 1
+}
+
+rule ResolvedColumnJoinIsResolved {
+    when: join: ResolvedColumnJoin.created
+    ensures: join.join_id != "" and join.kind = left or join.kind = inner
 }
 
 rule PolicyHasResource {

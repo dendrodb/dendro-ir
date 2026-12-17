@@ -319,6 +319,56 @@ pub struct BindingScope {
     pub tenant: Option<String>,
 }
 
+/// Join kind used by a Binding extension-table join plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BindingJoinKind {
+    #[default]
+    Left,
+    Inner,
+}
+
+impl BindingJoinKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BindingJoinKind::Left => "left",
+            BindingJoinKind::Inner => "inner",
+        }
+    }
+}
+
+/// One physical column equality in a Binding join condition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BindingJoinColumnPair {
+    /// Column on the Binding's base physical relation.
+    pub left: String,
+    /// Column on the joined physical relation.
+    pub right: String,
+}
+
+/// Reusable physical join plan defined by a Binding.  Extension fields point
+/// at this plan by `BindingFieldDef.join` and use a column on the joined side.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BindingJoinDef {
+    pub id: String,
+    pub relation: String,
+    #[serde(default)]
+    pub kind: BindingJoinKind,
+    #[serde(default)]
+    pub on: Vec<BindingJoinColumnPair>,
+}
+
+impl BindingJoinDef {
+    pub fn relation_table_name(&self) -> TableName {
+        match self.relation.rsplit_once('.') {
+            Some((schema, name)) if !schema.is_empty() && !name.is_empty() => {
+                TableName::qualified(schema, name)
+            }
+            _ => TableName::simple(self.relation.clone()),
+        }
+    }
+}
+
 /// One field value mapping in a binding.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BindingFieldDef {
@@ -330,6 +380,10 @@ pub struct BindingFieldDef {
     /// (requires `column`; scalar extraction uses `std.json_get`).
     #[serde(default)]
     pub json_path: Option<String>,
+    /// Optional Binding join id; when present, `column` is a column on the
+    /// joined relation.
+    #[serde(default)]
+    pub join: Option<String>,
 }
 
 impl BindingFieldDef {
@@ -349,6 +403,8 @@ pub struct BindingDef {
     pub scope: BindingScope,
     /// Physical relation name (`table` or `schema.table`).
     pub relation: String,
+    #[serde(default)]
+    pub joins: BTreeMap<String, BindingJoinDef>,
     #[serde(default)]
     pub fields: BTreeMap<String, BindingFieldDef>,
     #[serde(default)]
@@ -507,6 +563,17 @@ pub enum ResolvedColumnKind {
     View,
 }
 
+/// Resolved join plan attached to a column sourced from an extension table.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedColumnJoin {
+    pub join_id: String,
+    pub relation: TableName,
+    #[serde(default)]
+    pub kind: BindingJoinKind,
+    #[serde(default)]
+    pub on: Vec<BindingJoinColumnPair>,
+}
+
 /// One resolved field column exposed to the query binder.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResolvedSemanticColumn {
@@ -522,6 +589,10 @@ pub struct ResolvedSemanticColumn {
     /// Optional JSON path extracted from `physical_column`.
     #[serde(default)]
     pub json_path: Option<String>,
+    /// Optional resolved extension-table join; when present, `physical_column`
+    /// is a column on the joined relation.
+    #[serde(default)]
+    pub join: Option<ResolvedColumnJoin>,
     #[serde(default)]
     pub type_name: String,
     pub kind: ResolvedColumnKind,
@@ -714,6 +785,43 @@ impl SemanticCatalogSnapshot {
             } else {
                 binding_field.and_then(|bf| bf.expr.clone())
             };
+            let join = match binding_field.and_then(|bf| bf.join.as_deref()) {
+                None => None,
+                Some(join_id) => {
+                    let Some(def) = binding.joins.get(join_id) else {
+                        return Err(MetaError::new(format!(
+                            "binding `{}` field `{}` references unknown join `{join_id}`",
+                            binding.id, field.id
+                        )));
+                    };
+                    if def.relation.trim().is_empty() || def.on.is_empty() {
+                        return Err(MetaError::new(format!(
+                            "binding `{}` join `{join_id}` requires a relation and non-empty on pairs",
+                            binding.id
+                        )));
+                    }
+                    if def.on.iter().any(|pair| {
+                        pair.left.trim().is_empty() || pair.right.trim().is_empty()
+                    }) {
+                        return Err(MetaError::new(format!(
+                            "binding `{}` join `{join_id}` has an empty join column",
+                            binding.id
+                        )));
+                    }
+                    if physical_column.is_none() {
+                        return Err(MetaError::new(format!(
+                            "binding `{}` field `{}` join `{join_id}` requires a column",
+                            binding.id, field.id
+                        )));
+                    }
+                    Some(ResolvedColumnJoin {
+                        join_id: join_id.to_string(),
+                        relation: def.relation_table_name(),
+                        kind: def.kind,
+                        on: def.on.clone(),
+                    })
+                }
+            };
             let column_kind = if field.derived.is_some() {
                 ResolvedColumnKind::Derived
             } else {
@@ -735,6 +843,7 @@ impl SemanticCatalogSnapshot {
                 physical_column,
                 expr,
                 json_path,
+                join,
                 type_name: field.type_name.clone(),
                 kind: column_kind,
                 writable: field.writable,
@@ -1170,6 +1279,7 @@ impl SemanticCatalogSnapshot {
                     physical_column: None,
                     expr: field.derived.clone(),
                     json_path: None,
+                    join: None,
                     type_name: field.type_name.clone(),
                     kind: ResolvedColumnKind::View,
                     writable: field.writable,
@@ -1197,6 +1307,7 @@ impl SemanticCatalogSnapshot {
                         physical_column: None,
                         expr: field.derived.clone(),
                         json_path: None,
+                        join: None,
                         type_name: field.type_name.clone(),
                         kind: ResolvedColumnKind::View,
                         writable: field.writable,
