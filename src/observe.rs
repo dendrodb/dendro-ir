@@ -1,5 +1,12 @@
 //! Execution observability contract (H6): per-operator stats for EXPLAIN
-//! ANALYZE-style profiles.
+//! ANALYZE-style profiles, plus the [`ObservabilityProvider`] interface used
+//! by SQL rewriting/adaptation to read runtime observations without coupling
+//! to a specific database or wire protocol.
+
+use std::collections::BTreeMap;
+
+use crate::feedback::{FeedbackKey, FeedbackObservation, FeedbackStore, StatsFreshness};
+use crate::meta::{MetaProvider, ObjectName};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OperatorStats {
@@ -144,5 +151,329 @@ impl ExecutionProfile {
             ));
         }
         out
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ObservabilityProvider: runtime observations consumed by SQL rewrite
+// ---------------------------------------------------------------------------
+
+/// Which runtime-observation families a provider can actually supply.
+/// `false` means "not observable on this backend", not "currently empty".
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ObservabilityCapabilities {
+    pub server_version: Option<String>,
+    pub execution_profiles: bool,
+    pub query_feedback: bool,
+    pub runtime_relation_stats: bool,
+    pub runtime_index_stats: bool,
+    pub explain_estimates: bool,
+    pub explain_analyze: bool,
+    pub server_settings: bool,
+}
+
+/// Per-relation runtime observations (stats counters, not catalog definitions).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RelationObservation {
+    pub relation: ObjectName,
+    pub estimated_rows: Option<u64>,
+    pub live_rows: Option<u64>,
+    pub dead_rows: Option<u64>,
+    pub inserts: Option<u64>,
+    pub updates: Option<u64>,
+    pub deletes: Option<u64>,
+    pub sequential_scans: Option<u64>,
+    pub index_scans: Option<u64>,
+    pub last_analyzed: Option<String>,
+    pub last_autoanalyzed: Option<String>,
+    pub stats_freshness: Option<StatsFreshness>,
+    pub extra: BTreeMap<String, String>,
+}
+
+/// Per-index runtime usage observations.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct IndexObservation {
+    pub relation: ObjectName,
+    pub index: String,
+    pub scans: Option<u64>,
+    pub tuples_read: Option<u64>,
+    pub tuples_fetched: Option<u64>,
+    pub entries: Option<u64>,
+    pub size_bytes: Option<u64>,
+    pub last_used: Option<String>,
+    pub extra: BTreeMap<String, String>,
+}
+
+/// Observed execution of one query/plan, including estimates vs actuals and
+/// optional EXPLAIN / EXPLAIN ANALYZE profile data.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct QueryObservation {
+    /// Normalized SQL digest/fingerprint (never the raw SQL text).
+    pub query_fingerprint: Option<String>,
+    pub plan_hash: Option<u64>,
+    pub estimated_rows: Option<f64>,
+    pub actual_rows: Option<u64>,
+    pub estimated_cost: Option<f64>,
+    pub actual_elapsed_us: Option<u64>,
+    pub actual_bytes: Option<u64>,
+    pub profile: Option<ExecutionProfile>,
+    pub feedback: Option<FeedbackObservation>,
+    pub observed_at: Option<String>,
+    pub extra: BTreeMap<String, String>,
+}
+
+/// Runtime observability provider consumed by rewrite/adaptive optimizer
+/// passes.  Every method has a conservative default (`None`/empty/false) so a
+/// backend advertises only what it can actually observe.
+pub trait ObservabilityProvider: Send + Sync {
+    /// Observation snapshot epoch; rewrite decisions must see one snapshot.
+    fn epoch(&self) -> u64;
+
+    fn capabilities(&self) -> ObservabilityCapabilities {
+        ObservabilityCapabilities::default()
+    }
+
+    /// Server/session settings relevant to rewrite legality/emission.
+    fn settings(&self) -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
+
+    /// Latest observation for a plan hash.
+    fn query_observation(&self, plan_hash: u64) -> Option<QueryObservation> {
+        let _ = plan_hash;
+        None
+    }
+
+    /// Latest observation for a normalized query fingerprint.
+    fn query_observation_by_fingerprint(&self, fingerprint: &str) -> Option<QueryObservation> {
+        let _ = fingerprint;
+        None
+    }
+
+    /// Latest EXPLAIN ANALYZE-style execution profile for a plan hash.
+    fn latest_profile(&self, plan_hash: u64) -> Option<ExecutionProfile> {
+        self.query_observation(plan_hash).and_then(|obs| obs.profile)
+    }
+
+    /// Latest cardinality feedback sample for a plan/operator key.
+    fn feedback(&self, key: &FeedbackKey) -> Option<FeedbackObservation> {
+        self.query_observation(key.plan_hash)
+            .and_then(|obs| obs.feedback)
+    }
+
+    fn relation(&self, name: &ObjectName) -> Option<RelationObservation> {
+        let _ = name;
+        None
+    }
+
+    fn index(&self, relation: &ObjectName, index: &str) -> Option<IndexObservation> {
+        let _ = (relation, index);
+        None
+    }
+
+    /// Whether stored/observed catalog statistics for `name` are stale given
+    /// a current row count and relative threshold.
+    fn stats_stale(&self, name: &ObjectName, current_rows: u64, threshold: f64) -> bool {
+        if let Some(obs) = self.relation(name) {
+            if let Some(freshness) = obs.stats_freshness {
+                return freshness.stale();
+            }
+            if let Some(estimated) = obs.estimated_rows {
+                return StatsFreshness::new(estimated, current_rows, threshold).stale();
+            }
+        }
+        false
+    }
+}
+
+/// In-memory reference implementation used by tests, embedded runtimes and
+/// rewrite callers that assemble observations from elsewhere.
+#[derive(Clone, Debug, Default)]
+pub struct InMemoryObservability {
+    epoch: u64,
+    capabilities: ObservabilityCapabilities,
+    settings: BTreeMap<String, String>,
+    relations: BTreeMap<String, RelationObservation>,
+    indexes: BTreeMap<String, IndexObservation>,
+    queries: BTreeMap<u64, QueryObservation>,
+    fingerprints: BTreeMap<String, QueryObservation>,
+    profiles: BTreeMap<u64, ExecutionProfile>,
+    feedback: FeedbackStore,
+}
+
+impl InMemoryObservability {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_capabilities(mut self, capabilities: ObservabilityCapabilities) -> Self {
+        self.capabilities = capabilities;
+        self
+    }
+
+    pub fn bump_epoch(&mut self) -> u64 {
+        self.epoch = self.epoch.saturating_add(1);
+        self.epoch
+    }
+
+    pub fn set_capabilities(&mut self, capabilities: ObservabilityCapabilities) {
+        self.capabilities = capabilities;
+        self.bump_epoch();
+    }
+
+    pub fn set_setting(&mut self, key: impl Into<String>, value: impl Into<String>) {
+        self.settings.insert(key.into(), value.into());
+        self.bump_epoch();
+    }
+
+    pub fn record_relation(&mut self, observation: RelationObservation) {
+        let key = observation.relation.fold_key(true);
+        self.relations.insert(key, observation);
+        self.bump_epoch();
+    }
+
+    pub fn record_index(&mut self, observation: IndexObservation) {
+        let key = index_key(&observation.relation, &observation.index);
+        self.indexes.insert(key, observation);
+        self.bump_epoch();
+    }
+
+    pub fn record_query(&mut self, observation: QueryObservation) {
+        if let Some(hash) = observation.plan_hash {
+            if let Some(profile) = &observation.profile {
+                self.profiles.insert(hash, profile.clone());
+            }
+            self.queries.insert(hash, observation.clone());
+        }
+        if let Some(fingerprint) = &observation.query_fingerprint {
+            self.fingerprints.insert(fingerprint.clone(), observation);
+        }
+        self.bump_epoch();
+    }
+
+    pub fn record_profile(&mut self, profile: ExecutionProfile) {
+        if let Some(hash) = profile.plan_hash {
+            self.profiles.insert(hash, profile.clone());
+            let entry = self.queries.entry(hash).or_insert_with(|| QueryObservation {
+                plan_hash: Some(hash),
+                ..Default::default()
+            });
+            entry.profile = Some(profile);
+        }
+        self.bump_epoch();
+    }
+
+    pub fn record_feedback(
+        &mut self,
+        key: FeedbackKey,
+        estimated_rows: f64,
+        actual_rows: f64,
+        alpha: f64,
+    ) {
+        self.feedback
+            .record(key, estimated_rows, actual_rows, alpha);
+        if let Some(obs) = self.queries.get_mut(&key.plan_hash) {
+            obs.feedback = self.feedback.observation(&key);
+        }
+        self.bump_epoch();
+    }
+
+    pub fn feedback_store(&self) -> &FeedbackStore {
+        &self.feedback
+    }
+}
+
+fn index_key(relation: &ObjectName, index: &str) -> String {
+    format!("{}|{}", relation.fold_key(true), index.to_ascii_lowercase())
+}
+
+impl ObservabilityProvider for InMemoryObservability {
+    fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    fn capabilities(&self) -> ObservabilityCapabilities {
+        self.capabilities.clone()
+    }
+
+    fn settings(&self) -> BTreeMap<String, String> {
+        self.settings.clone()
+    }
+
+    fn query_observation(&self, plan_hash: u64) -> Option<QueryObservation> {
+        self.queries.get(&plan_hash).cloned().or_else(|| {
+            self.profiles.get(&plan_hash).map(|profile| QueryObservation {
+                plan_hash: Some(plan_hash),
+                profile: Some(profile.clone()),
+                ..Default::default()
+            })
+        })
+    }
+
+    fn query_observation_by_fingerprint(&self, fingerprint: &str) -> Option<QueryObservation> {
+        self.fingerprints.get(fingerprint).cloned()
+    }
+
+    fn latest_profile(&self, plan_hash: u64) -> Option<ExecutionProfile> {
+        self.profiles.get(&plan_hash).cloned().or_else(|| {
+            self.queries
+                .get(&plan_hash)
+                .and_then(|obs| obs.profile.clone())
+        })
+    }
+
+    fn feedback(&self, key: &FeedbackKey) -> Option<FeedbackObservation> {
+        self.feedback.observation(key).or_else(|| {
+            self.queries
+                .get(&key.plan_hash)
+                .and_then(|obs| obs.feedback)
+        })
+    }
+
+    fn relation(&self, name: &ObjectName) -> Option<RelationObservation> {
+        self.relations.get(&name.fold_key(true)).cloned()
+    }
+
+    fn index(&self, relation: &ObjectName, index: &str) -> Option<IndexObservation> {
+        self.indexes.get(&index_key(relation, index)).cloned()
+    }
+}
+
+/// Context handed to lowering/rewrite passes: catalog facts plus optional
+/// runtime observability. Semantic rewrites only use `meta`; cost/adaptive
+/// rewrites consult `observability` through this same context.
+#[derive(Clone, Copy)]
+pub struct RewriteContext<'a> {
+    pub meta: &'a dyn MetaProvider,
+    pub observability: Option<&'a dyn ObservabilityProvider>,
+}
+
+impl<'a> RewriteContext<'a> {
+    pub fn new(meta: &'a dyn MetaProvider) -> Self {
+        Self {
+            meta,
+            observability: None,
+        }
+    }
+
+    pub fn with_observability(
+        meta: &'a dyn MetaProvider,
+        observability: &'a dyn ObservabilityProvider,
+    ) -> Self {
+        Self {
+            meta,
+            observability: Some(observability),
+        }
+    }
+
+    pub fn capabilities(&self) -> ObservabilityCapabilities {
+        self.observability
+            .map(ObservabilityProvider::capabilities)
+            .unwrap_or_default()
+    }
+
+    pub fn stats_stale(&self, name: &ObjectName, current_rows: u64, threshold: f64) -> bool {
+        self.observability
+            .is_some_and(|obs| obs.stats_stale(name, current_rows, threshold))
     }
 }

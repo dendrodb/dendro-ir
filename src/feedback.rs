@@ -27,6 +27,23 @@ impl FeedbackKey {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FeedbackObservation {
+    pub key: FeedbackKey,
+    pub ratio: f64,
+    pub samples: u32,
+}
+
+impl FeedbackObservation {
+    pub fn error(&self) -> f64 {
+        (self.ratio - 1.0).abs()
+    }
+
+    pub fn should_reopt(&self, max_error: f64, min_samples: u32) -> bool {
+        self.samples >= min_samples && self.error() > max_error
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FeedbackStore {
     samples: BTreeMap<FeedbackKey, (f64, u32)>,
@@ -64,6 +81,25 @@ impl FeedbackStore {
         self.samples.get(key).is_some_and(|(ratio, count)| {
             *count >= min_samples && (ratio - 1.0).abs() > max_error
         })
+    }
+
+    pub fn observation(&self, key: &FeedbackKey) -> Option<FeedbackObservation> {
+        self.samples.get(key).map(|(ratio, samples)| FeedbackObservation {
+            key: *key,
+            ratio: *ratio,
+            samples: *samples,
+        })
+    }
+
+    pub fn observations(&self) -> Vec<FeedbackObservation> {
+        self.samples
+            .iter()
+            .map(|(key, (ratio, samples))| FeedbackObservation {
+                key: *key,
+                ratio: *ratio,
+                samples: *samples,
+            })
+            .collect()
     }
 }
 
