@@ -260,6 +260,36 @@ entity ResolvedSemanticRelation {
     versioning: RecordVersioning
 }
 
+value DraftStatus { kind: open | validated | committed | discarded }
+
+value DraftAction { kind: read | write }
+
+entity DraftPolicyDecision {
+    action: DraftAction
+    allowed: Boolean
+    denied_fields: List<String>
+    row_allowed: Boolean
+    reasons: List<String>
+}
+
+entity DraftTransactionBoundary {
+    draft_id: String
+    aggregate_id: String
+    root_entity: String
+    root_record_key: String
+    snapshot_id: String
+    base_revision: Integer
+    member_entities: List<String>
+    status: DraftStatus
+}
+
+entity DraftViewRow {
+    view_id: String
+    aggregate_id: String
+    record_key: String
+    values: List<String>
+}
+
 entity ResolvedSemanticStatistics {
     snapshot_id: String
     object_id: String
@@ -309,6 +339,8 @@ entity Contract {
     relations: List<ResolvedSemanticRelation>
     statistics: List<ResolvedSemanticStatistics>
     decisions: List<CostAwareRewriteDecision>
+    drafts: List<DraftTransactionBoundary>
+    draft_decisions: List<DraftPolicyDecision>
     access: List<SemanticAccessContext>
 }
 
@@ -329,6 +361,25 @@ rule PinnedResolutionUsesCurrentPolicies {
     when: resolution: PinnedResolution.created
     ensures: resolution.current_policies_only = true and
         resolution.object_id != "" and resolution.snapshot_id != ""
+}
+
+rule DraftBoundaryHasAggregateRootAndSnapshot {
+    when: boundary: DraftTransactionBoundary.created
+    ensures: boundary.draft_id != "" and boundary.aggregate_id != "" and
+        boundary.root_entity.starts_with("entity:") and
+        boundary.root_record_key != "" and boundary.snapshot_id != "" and
+        boundary.status = open or boundary.status = validated or
+        boundary.status = committed or boundary.status = discarded
+}
+
+rule DraftPolicyDecisionHasAction {
+    when: decision: DraftPolicyDecision.created
+    ensures: decision.action = read or decision.action = write
+}
+
+rule DraftViewRowHasIdentity {
+    when: row: DraftViewRow.created
+    ensures: row.view_id != "" and row.aggregate_id != "" and row.record_key != ""
 }
 
 rule UsableStatisticsRequireFreshProvenance {

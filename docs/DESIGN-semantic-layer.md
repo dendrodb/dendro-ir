@@ -429,6 +429,24 @@ pub enum RecordVersioning {
   current_policies_only: true }` 与 `resolve_relation_with_policy_snapshot` 强制附加
   当前 active 快照策略；历史快照缺失必须 fail-closed。
 
+### 5.2.1 BO View draft 与聚合实例事务边界
+
+- `DraftStatus` 生命周期：`Open → Validated → Committed` 或 `Open/Validated → Discarded`；
+  `Committed`/`Discarded` 为终态，只有 `Open` 可变更字段/成员，`Validated` 只可
+  commit 或 discard，非法转换 fail-closed。
+- `DraftTransactionBoundary { draft_id, aggregate_id, root_entity, root_record_key,
+  snapshot_id, base_revision, member_entities, status }`：一份 draft 固定一个聚合
+  实例（root 记录键）和写入时 snapshot；`member_entities` 是 root 与全部 owned 成员
+  （含扩展追加成员，`aggregate_member_defs`/`draft_boundary_entities`）；同一实例同时
+  只允许一个未终结 draft；写入跨越 aggregate/root 记录之外或成员 join 字段与 root
+  父字段不一致时 fail-closed。`Validated` draft commit 原子替换整个聚合实例
+  （root + owned members）并递增 revision，discard 不改变 committed 状态。
+- 权限/行策略闭合：draft 字段写入先检查 `writable`/非 derived 与 write 字段策略
+  （deny 优先、sensitive 需显式 allow），再以候选行评估 write 行策略条件；验证/提交
+  时对全部 dirty 字段与最终行重新执行策略。BO View 读（draft overlay 或 committed）
+  以 read 字段策略检查所选字段（敏感/拒绝 fail-closed）并以 read 行策略过滤行；
+  行不可见返回空，字段不可见失败关闭。
+
 ### 5.3 激活与兼容性
 
 - `latest` 实体/聚合的快照激活必须通过兼容性检查：

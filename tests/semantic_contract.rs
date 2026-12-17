@@ -762,3 +762,77 @@ fn cost_aware_inner_join_decision_swaps_only_with_fresh_same_epoch_stats() {
     assert!(!no_rows.applied);
     assert_eq!(no_rows.reason, "rows_unavailable");
 }
+
+#[test]
+fn draft_lifecycle_contract_and_aggregate_boundary_entities() {
+    assert!(DraftStatus::Open.is_mutable());
+    assert!(!DraftStatus::Validated.is_mutable());
+    assert!(DraftStatus::Open.can_transition_to(DraftStatus::Validated));
+    assert!(DraftStatus::Open.can_transition_to(DraftStatus::Discarded));
+    assert!(DraftStatus::Validated.can_transition_to(DraftStatus::Committed));
+    assert!(DraftStatus::Validated.can_transition_to(DraftStatus::Discarded));
+    assert!(!DraftStatus::Open.can_transition_to(DraftStatus::Committed));
+    assert!(!DraftStatus::Committed.can_transition_to(DraftStatus::Discarded));
+    assert!(DraftStatus::Discarded.is_terminal());
+
+    let mut snap = snapshot();
+    snap.aggregates.insert(
+        "sales.order".into(),
+        AggregateDef {
+            id: "sales.order".into(),
+            label: None,
+            root: "entity:sales.order".into(),
+            extensible: Default::default(),
+            members: vec![AggregateMemberDef {
+                entity: "entity:sales.order_line".into(),
+                role: MemberRole::Child,
+                parent: Some("entity:sales.order".into()),
+                ownership: Some("owned".into()),
+                collection: Some("lines".into()),
+                cardinality: Cardinality::Many,
+                versioning: RecordVersioning::Inherit,
+                join: AggregateJoin {
+                    member_fields: vec!["entity:sales.order_line#order_id".into()],
+                    parent_fields: vec!["entity:sales.order#id".into()],
+                },
+            }],
+            provenance: Vec::new(),
+        },
+    );
+    snap.extensions.insert(
+        "acme.order_esg".into(),
+        ExtensionDef {
+            id: "acme.order_esg".into(),
+            version: Some("1.0".into()),
+            namespace: Some("acme".into()),
+            owner: None,
+            target: "aggregate:sales.order".into(),
+            fields: Vec::new(),
+            expose: Vec::new(),
+            members: vec![AggregateMemberDef {
+                entity: "entity:acme.esg".into(),
+                role: MemberRole::Extension,
+                parent: Some("entity:sales.order".into()),
+                ownership: Some("owned".into()),
+                collection: Some("esg".into()),
+                cardinality: Cardinality::One,
+                versioning: RecordVersioning::Inherit,
+                join: AggregateJoin::default(),
+            }],
+            provenance: Vec::new(),
+        },
+    );
+    let members = snap.aggregate_member_defs("sales.order");
+    assert_eq!(members.len(), 2);
+    assert!(members.iter().any(|m| m.entity == "entity:sales.order_line"));
+    assert!(members.iter().any(|m| m.entity == "entity:acme.esg"));
+    assert_eq!(
+        snap.draft_boundary_entities("sales.order").unwrap(),
+        vec![
+            "entity:sales.order".to_string(),
+            "entity:acme.esg".to_string(),
+            "entity:sales.order_line".to_string(),
+        ]
+    );
+    assert!(snap.draft_boundary_entities("missing").is_none());
+}

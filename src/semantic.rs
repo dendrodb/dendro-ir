@@ -603,6 +603,82 @@ impl SemanticAccessContext {
     }
 }
 
+/// Lifecycle state of a BO View / aggregate draft transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftStatus {
+    /// Mutable draft; fields/members may be changed under write policies.
+    Open,
+    /// Validated immutable candidate ready for commit or discard.
+    Validated,
+    /// Committed terminal state; changes were applied atomically.
+    Committed,
+    /// Discarded terminal state; no changes were applied.
+    Discarded,
+}
+
+impl DraftStatus {
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Committed | Self::Discarded)
+    }
+
+    pub fn is_mutable(self) -> bool {
+        matches!(self, Self::Open)
+    }
+
+    pub fn can_transition_to(self, next: Self) -> bool {
+        matches!(
+            (self, next),
+            (Self::Open, Self::Validated)
+                | (Self::Open, Self::Discarded)
+                | (Self::Validated, Self::Committed)
+                | (Self::Validated, Self::Discarded)
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftAction {
+    Read,
+    Write,
+}
+
+/// Policy decision attached to draft reads/writes for auditability.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftPolicyDecision {
+    pub action: DraftAction,
+    pub allowed: bool,
+    #[serde(default)]
+    pub denied_fields: Vec<String>,
+    pub row_allowed: bool,
+    #[serde(default)]
+    pub reasons: Vec<String>,
+}
+
+/// Aggregate-instance transaction boundary for a draft.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftTransactionBoundary {
+    pub draft_id: String,
+    pub aggregate_id: String,
+    pub root_entity: String,
+    pub root_record_key: String,
+    pub snapshot_id: String,
+    pub base_revision: u64,
+    #[serde(default)]
+    pub member_entities: Vec<String>,
+    pub status: DraftStatus,
+}
+
+/// Materialized BO View row returned by a draft/committed view read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DraftViewRow {
+    pub view_id: String,
+    pub aggregate_id: String,
+    pub record_key: String,
+    pub values: BTreeMap<String, serde_json::Value>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SemanticTypeForm {
@@ -948,6 +1024,53 @@ impl SemanticCatalogSnapshot {
             .collect();
         policies.sort_by(|a, b| a.id.cmp(&b.id));
         policies
+    }
+
+    /// All owned members of an aggregate, including extension-added members
+    /// targeting the aggregate (deterministic sorted by entity ref).
+    pub fn aggregate_member_defs(&self, aggregate_id: &str) -> Vec<AggregateMemberDef> {
+        let aggregate = self
+            .aggregate(aggregate_id)
+            .or_else(|| self.aggregates.get(aggregate_id));
+        let target = format!("aggregate:{}", bare_entity_id(aggregate_id));
+        let mut members = Vec::new();
+        if let Some(aggregate) = aggregate {
+            members.extend(aggregate.members.iter().cloned());
+        }
+        for extension in self.extensions.values() {
+            if extension.target != target {
+                continue;
+            }
+            for member in &extension.members {
+                if !members.iter().any(|existing| existing.entity == member.entity) {
+                    members.push(member.clone());
+                }
+            }
+        }
+        members.sort_by(|a, b| a.entity.cmp(&b.entity));
+        members.dedup_by(|a, b| a.entity == b.entity);
+        members
+    }
+
+    /// Entity refs writable inside an aggregate-instance draft transaction
+    /// (root first, then owned members) or `None` when the aggregate is
+    /// unknown.
+    pub fn draft_boundary_entities(&self, aggregate_id: &str) -> Option<Vec<String>> {
+        let aggregate = self
+            .aggregate(aggregate_id)
+            .or_else(|| self.aggregates.get(aggregate_id))?;
+        let mut entities = vec![aggregate.root.clone()];
+        for member in self.aggregate_member_defs(aggregate_id) {
+            if !entities.contains(&member.entity) {
+                entities.push(member.entity);
+            }
+        }
+        Some(entities)
+    }
+
+    /// Look up an entity/extension/view field by id, exposed name or alias.
+    pub fn entity_field(&self, entity_id: &str, name_or_id: &str) -> Option<&SemanticFieldDef> {
+        self.find_entity_field_def(entity_id, name_or_id)
     }
 
     /// All fields exposed on an entity: its base fields plus fields from
