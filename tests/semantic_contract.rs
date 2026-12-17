@@ -836,3 +836,136 @@ fn draft_lifecycle_contract_and_aggregate_boundary_entities() {
     );
     assert!(snap.draft_boundary_entities("missing").is_none());
 }
+
+#[test]
+fn package_contract_and_extension_table_binding_resolution() {
+    let mut snap = snapshot();
+    snap.packages.insert(
+        "acme.esg".into(),
+        PackageDef {
+            id: "acme.esg".into(),
+            version: Some("1.0.0".into()),
+            namespace: Some("acme".into()),
+            label: None,
+            description: Some("ESG package".into()),
+            dependencies: vec![PackageDependency {
+                id: "core.erp".into(),
+                version: Some("1.0.0".into()),
+            }],
+            extensions: vec!["acme.esg".into()],
+            views: vec![],
+            bindings: vec!["acme.esg.audit_binding".into()],
+            policies: vec![],
+            types: vec![],
+            extension_tables: vec!["acme.esg.audit".into()],
+            rules: vec!["acme.esg.rule".into()],
+            actions: vec!["acme.esg.action".into()],
+            provenance: vec!["package.yaml".into()],
+        },
+    );
+    assert_eq!(snap.package("package:acme.esg").unwrap().version.as_deref(), Some("1.0.0"));
+    assert_eq!(snap.package("acme.esg").unwrap().id, "acme.esg");
+
+    snap.extension_tables.insert(
+        "acme.esg.audit".into(),
+        ExtensionTableDef {
+            id: "acme.esg.audit".into(),
+            label: None,
+            fields: vec![
+                field("order_id", "uuid"),
+                SemanticFieldDef {
+                    writable: false,
+                    sensitive: true,
+                    ..field("note", "string(64)")
+                },
+            ],
+            provenance: vec!["table.yaml".into()],
+        },
+    );
+    snap.bindings.insert(
+        "acme.esg.audit_binding".into(),
+        BindingDef {
+            id: "acme.esg.audit_binding".into(),
+            target: "extension_table:acme.esg.audit".into(),
+            scope: BindingScope {
+                dialect: Some(Dialect::Sqlite),
+                deployment: None,
+                tenant: None,
+            },
+            relation: "acme_order_audit".into(),
+            joins: BTreeMap::new(),
+            fields: BTreeMap::from([
+                (
+                    "order_id".into(),
+                    BindingFieldDef {
+                        column: Some("order_id".into()),
+                        expr: None,
+                        json_path: None,
+                        join: None,
+                    },
+                ),
+                (
+                    "note".into(),
+                    BindingFieldDef {
+                        column: Some("audit_note".into()),
+                        expr: None,
+                        json_path: None,
+                        join: None,
+                    },
+                ),
+            ]),
+            write: None,
+            annotations: BTreeMap::new(),
+            provenance: Vec::new(),
+        },
+    );
+    let resolved = snap
+        .resolve_extension_table("extension_table:acme.esg.audit", Dialect::Sqlite)
+        .expect("resolve extension table")
+        .expect("table exists");
+    assert_eq!(resolved.id, "acme.esg.audit");
+    assert_eq!(resolved.binding_id.as_deref(), Some("acme.esg.audit_binding"));
+    assert_eq!(resolved.physical_relation.as_ref().unwrap().name, "acme_order_audit");
+    assert_eq!(resolved.columns.len(), 2);
+    assert_eq!(resolved.columns[1].physical_column.as_deref(), Some("audit_note"));
+    assert!(resolved.columns[1].sensitive);
+
+    // No binding in another dialect yields logical schema without physical target.
+    let logical = snap
+        .resolve_extension_table("acme.esg.audit", Dialect::Pg)
+        .unwrap()
+        .unwrap();
+    assert!(logical.binding_id.is_none());
+    assert!(logical.physical_relation.is_none());
+
+    let rule = SemanticRuleDef {
+        id: "acme.esg.rule".into(),
+        target: "entity:sales.order".into(),
+        when: None,
+        condition: SemanticExpr(serde_json::json!({
+            "op": "eq",
+            "args": [
+                { "op": "field", "ref": "entity:sales.order#id" },
+                { "op": "literal", "value": "x" }
+            ]
+        })),
+        severity: RuleSeverity::Error,
+        message: Some("must match".into()),
+        actions: vec!["acme.esg.action".into()],
+        provenance: Vec::new(),
+    };
+    snap.rules.insert(rule.id.clone(), rule);
+    let action = SemanticActionDef {
+        id: "acme.esg.action".into(),
+        target: "entity:sales.order".into(),
+        when: None,
+        effect: ActionEffect::EmitEvent {
+            event: "acme.esg.review".into(),
+            payload: BTreeMap::new(),
+        },
+        provenance: Vec::new(),
+    };
+    snap.actions.insert(action.id.clone(), action);
+    assert_eq!(snap.rule("rule:acme.esg.rule").unwrap().severity, RuleSeverity::Error);
+    assert_eq!(snap.action("action:acme.esg.action").unwrap().effect.kind(), "emit_event");
+}

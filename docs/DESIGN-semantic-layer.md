@@ -781,6 +781,33 @@ members:
       parent_fields: [entity:sales.order#id]
 ```
 
+### 7.10 业务对象 / 扩展包（Package）层
+
+- `PackageDef { id, version?, namespace?, label?, description?, dependencies[],
+  extensions, views, bindings, policies, types, extensionTables, rules, actions,
+  provenance }` 是模型驱动的包清单：只引用稳定语义对象 ID 与包内声明的
+  `ExtensionTableDef`/`SemanticRuleDef`/`SemanticActionDef`，不持有物理 DDL/raw SQL；
+  每个对象至多归属一个 package，依赖包必须存在且版本匹配，声明冲突/重复归属编译期
+  失败关闭。
+- `ExtensionTableDef { id, label?, fields: SemanticFieldDef[], provenance }` 表示扩展表
+  逻辑 schema；不隐式创建物理表。物理映射只能经 Binding `target:
+  extension_table:<id>` 选择；`SemanticCatalogSnapshot::resolve_extension_table(table,
+  dialect)` 返回 `ResolvedExtensionTable { id, binding_id?, physical_relation?,
+  columns[] , provenance }`（`ResolvedExtensionTableColumn` 含字段/列/type/nullable/
+  writable/sensitive）；无对应 binding 时保留逻辑 schema（physical/binding 为空）。
+- `SemanticRuleDef { id, target, when?, condition, severity: error|warning|info,
+  message?, actions[], provenance }`：target 指向 Entity/Aggregate/View；`when` 可选
+  过滤，`condition` 是必须为真的结构化布尔 IR 表达式（false 为 violation），违反时
+  按声明顺序触发 `actions`。
+- `SemanticActionDef { id, target, when?, effect, provenance }`，`ActionEffect` 闭合
+  为 `reject { message? }` / `set_field { field, value }` / `emit_event { event,
+  payload: map<string, SemanticExpr> }`；动作只产生结构化结果（拒绝/字段赋值/事件
+  载荷），不执行 raw SQL 或任意副作用。表达式经 catalog expr 校验（引用作用域、
+  布尔条件、SetField 类型可赋值）；规则引用的 action 必须存在且 target 兼容。
+- Package/扩展表/Rule/Action 参与内容寻址、兼容性检查、版本化 meta schema 发布与
+  运行时 `PackageRuntime` 求值；扩展包字段/视图仍由 Extension/View 声明表达并由
+  Package 引用分组与版本化。
+
 ## 8. Policy 与字段/行权限
 
 Policy 是语义快照的一部分，文本声明必须以稳定 ID 和显式作用域表示；条件表达式使用

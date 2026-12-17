@@ -679,6 +679,157 @@ pub struct DraftViewRow {
     pub values: BTreeMap<String, serde_json::Value>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct PackageDependency {
+    pub id: String,
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
+/// Logical extension table contributed by a package.  It is never an implicit
+/// physical table: physical mapping lives in Binding target `extension_table:<id>`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtensionTableDef {
+    pub id: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub fields: Vec<SemanticFieldDef>,
+    #[serde(default)]
+    pub provenance: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedExtensionTableColumn {
+    pub field_id: String,
+    pub logical_name: String,
+    #[serde(default)]
+    pub physical_column: Option<String>,
+    pub type_name: String,
+    pub nullable: bool,
+    pub writable: bool,
+    pub sensitive: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedExtensionTable {
+    pub id: String,
+    #[serde(default)]
+    pub binding_id: Option<String>,
+    #[serde(default)]
+    pub physical_relation: Option<TableName>,
+    #[serde(default)]
+    pub columns: Vec<ResolvedExtensionTableColumn>,
+    #[serde(default)]
+    pub provenance: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleSeverity {
+    #[default]
+    Error,
+    Warning,
+    Info,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SemanticRuleDef {
+    pub id: String,
+    pub target: String,
+    #[serde(default)]
+    pub when: Option<SemanticExpr>,
+    pub condition: SemanticExpr,
+    #[serde(default)]
+    pub severity: RuleSeverity,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub actions: Vec<String>,
+    #[serde(default)]
+    pub provenance: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ActionEffect {
+    Reject {
+        #[serde(default)]
+        message: Option<String>,
+    },
+    SetField {
+        field: String,
+        value: SemanticExpr,
+    },
+    EmitEvent {
+        event: String,
+        #[serde(default)]
+        payload: BTreeMap<String, SemanticExpr>,
+    },
+}
+
+impl ActionEffect {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Reject { .. } => "reject",
+            Self::SetField { .. } => "set_field",
+            Self::EmitEvent { .. } => "emit_event",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SemanticActionDef {
+    pub id: String,
+    pub target: String,
+    #[serde(default)]
+    pub when: Option<SemanticExpr>,
+    pub effect: ActionEffect,
+    #[serde(default)]
+    pub provenance: Vec<String>,
+}
+
+/// Business object / extension package manifest grouping semantic declarations
+/// and declaring package-owned extension tables, rules and actions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PackageDef {
+    pub id: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub namespace: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub dependencies: Vec<PackageDependency>,
+    #[serde(default)]
+    pub extensions: Vec<String>,
+    #[serde(default)]
+    pub views: Vec<String>,
+    #[serde(default)]
+    pub bindings: Vec<String>,
+    #[serde(default)]
+    pub policies: Vec<String>,
+    #[serde(default)]
+    pub types: Vec<String>,
+    #[serde(default)]
+    pub extension_tables: Vec<String>,
+    #[serde(default)]
+    pub rules: Vec<String>,
+    #[serde(default)]
+    pub actions: Vec<String>,
+    #[serde(default)]
+    pub provenance: Vec<String>,
+}
+
+impl PackageDef {
+    pub fn package_ref(&self) -> String {
+        format!("package:{}", self.id)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SemanticTypeForm {
@@ -736,6 +887,14 @@ pub struct SemanticCatalogSnapshot {
     pub policies: BTreeMap<String, PolicyDef>,
     #[serde(default)]
     pub types: BTreeMap<String, SemanticTypeDef>,
+    #[serde(default)]
+    pub packages: BTreeMap<String, PackageDef>,
+    #[serde(default)]
+    pub extension_tables: BTreeMap<String, ExtensionTableDef>,
+    #[serde(default)]
+    pub rules: BTreeMap<String, SemanticRuleDef>,
+    #[serde(default)]
+    pub actions: BTreeMap<String, SemanticActionDef>,
     /// Provenance sources per semantic declaration id.
     #[serde(default)]
     pub provenance: BTreeMap<String, Vec<String>>,
@@ -759,6 +918,10 @@ impl Default for SemanticCatalogSnapshot {
             bindings: BTreeMap::new(),
             policies: BTreeMap::new(),
             types: BTreeMap::new(),
+            packages: BTreeMap::new(),
+            extension_tables: BTreeMap::new(),
+            rules: BTreeMap::new(),
+            actions: BTreeMap::new(),
             provenance: BTreeMap::new(),
         }
     }
@@ -1013,6 +1176,111 @@ impl SemanticCatalogSnapshot {
 
     pub fn binding(&self, reference: &str) -> Option<&BindingDef> {
         self.bindings.get(bare_binding_id(reference))
+    }
+
+    pub fn package(&self, reference: &str) -> Option<&PackageDef> {
+        let id = reference
+            .strip_prefix("package:")
+            .or_else(|| reference.strip_prefix("extension_package:"))
+            .unwrap_or(reference);
+        self.packages.get(id)
+    }
+
+    pub fn extension_table(&self, reference: &str) -> Option<&ExtensionTableDef> {
+        let id = reference
+            .strip_prefix("extension_table:")
+            .or_else(|| reference.strip_prefix("table:"))
+            .unwrap_or(reference);
+        self.extension_tables.get(id)
+    }
+
+    pub fn rule(&self, reference: &str) -> Option<&SemanticRuleDef> {
+        let id = reference.strip_prefix("rule:").unwrap_or(reference);
+        self.rules.get(id)
+    }
+
+    pub fn action(&self, reference: &str) -> Option<&SemanticActionDef> {
+        let id = reference.strip_prefix("action:").unwrap_or(reference);
+        self.actions.get(id)
+    }
+
+    /// Resolve a logical extension table and its optional dialect binding.
+    pub fn resolve_extension_table(
+        &self,
+        table_id: &str,
+        dialect: Dialect,
+    ) -> MetaResult<Option<ResolvedExtensionTable>> {
+        let table_id = table_id
+            .strip_prefix("extension_table:")
+            .unwrap_or(table_id);
+        let Some(table) = self.extension_tables.get(table_id) else {
+            return Ok(None);
+        };
+        let target = format!("extension_table:{table_id}");
+        let mut exact = Vec::new();
+        let mut wildcard = Vec::new();
+        for binding in self.bindings.values() {
+            if binding.target != target {
+                continue;
+            }
+            match binding.scope.dialect {
+                Some(scope) if scope == dialect => exact.push(binding),
+                None => wildcard.push(binding),
+                Some(_) => {}
+            }
+        }
+        let candidates = if !exact.is_empty() { exact } else { wildcard };
+        let binding = match candidates.as_slice() {
+            [] => None,
+            [one] => Some(*one),
+            many => {
+                return Err(MetaError::new(format!(
+                    "ambiguous semantic bindings for {target} dialect {}: {}",
+                    dialect.name(),
+                    many.iter()
+                        .map(|binding| binding.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )))
+            }
+        };
+        let columns = table
+            .fields
+            .iter()
+            .map(|field| {
+                let physical_column = binding.and_then(|binding| {
+                    binding
+                        .fields
+                        .get(&field.id)
+                        .or_else(|| {
+                            binding.fields.iter().find_map(|(name, mapping)| {
+                                field
+                                    .names()
+                                    .any(|candidate| candidate.eq_ignore_ascii_case(name))
+                                    .then_some(mapping)
+                            })
+                        })
+                        .and_then(|mapping| mapping.physical_column())
+                        .map(str::to_string)
+                });
+                ResolvedExtensionTableColumn {
+                    field_id: field.id.clone(),
+                    logical_name: field.exposed_name().to_string(),
+                    physical_column,
+                    type_name: field.type_name.clone(),
+                    nullable: field.nullable,
+                    writable: field.writable,
+                    sensitive: field.sensitive,
+                }
+            })
+            .collect();
+        Ok(Some(ResolvedExtensionTable {
+            id: table.id.clone(),
+            binding_id: binding.map(|binding| binding.id.clone()),
+            physical_relation: binding.map(|binding| binding.relation_table_name()),
+            columns,
+            provenance: table.provenance.clone(),
+        }))
     }
 
     fn policies_for_resources(&self, resources: &BTreeSet<String>) -> Vec<PolicyDef> {

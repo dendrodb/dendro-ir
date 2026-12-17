@@ -264,6 +264,82 @@ value DraftStatus { kind: open | validated | committed | discarded }
 
 value DraftAction { kind: read | write }
 
+value RuleSeverity { kind: error | warning | info }
+
+entity PackageDependency {
+    id: String
+    version: String?
+}
+
+entity ExtensionTableDef {
+    id: String
+    label: String?
+    fields: List<SemanticFieldDef>
+    provenance: List<String>
+}
+
+entity ResolvedExtensionTableColumn {
+    field_id: String
+    logical_name: String
+    physical_column: String?
+    type_name: String
+    nullable: Boolean
+    writable: Boolean
+    sensitive: Boolean
+}
+
+entity ResolvedExtensionTable {
+    id: String
+    binding_id: String?
+    physical_relation: String?
+    columns: List<ResolvedExtensionTableColumn>
+    provenance: List<String>
+}
+
+entity SemanticRuleDef {
+    id: String
+    target: String
+    guard: SemanticExpr?
+    condition: SemanticExpr
+    severity: RuleSeverity
+    message: String?
+    actions: List<String>
+    provenance: List<String>
+}
+
+entity ActionEffect {
+    kind: String
+    field: String?
+    value: SemanticExpr?
+    event: String?
+}
+
+entity SemanticActionDef {
+    id: String
+    target: String
+    guard: SemanticExpr?
+    effect: ActionEffect
+    provenance: List<String>
+}
+
+entity PackageDef {
+    id: String
+    version: String?
+    namespace: String?
+    label: String?
+    description: String?
+    dependencies: List<PackageDependency>
+    extensions: List<String>
+    views: List<String>
+    bindings: List<String>
+    policies: List<String>
+    types: List<String>
+    extension_tables: List<String>
+    rules: List<String>
+    actions: List<String>
+    provenance: List<String>
+}
+
 entity DraftPolicyDecision {
     action: DraftAction
     allowed: Boolean
@@ -339,6 +415,11 @@ entity Contract {
     relations: List<ResolvedSemanticRelation>
     statistics: List<ResolvedSemanticStatistics>
     decisions: List<CostAwareRewriteDecision>
+    packages: List<PackageDef>
+    extension_tables: List<ExtensionTableDef>
+    resolved_extension_tables: List<ResolvedExtensionTable>
+    rules: List<SemanticRuleDef>
+    actions: List<SemanticActionDef>
     drafts: List<DraftTransactionBoundary>
     draft_decisions: List<DraftPolicyDecision>
     access: List<SemanticAccessContext>
@@ -361,6 +442,35 @@ rule PinnedResolutionUsesCurrentPolicies {
     when: resolution: PinnedResolution.created
     ensures: resolution.current_policies_only = true and
         resolution.object_id != "" and resolution.snapshot_id != ""
+}
+
+rule PackageHasStableIdentity {
+    when: package: PackageDef.created
+    ensures: package.id != "" and package.extensions.count >= 0 and
+        package.rules.count >= 0 and package.actions.count >= 0
+}
+
+rule RuleHasTargetAndCondition {
+    when: rule: SemanticRuleDef.created
+    ensures: rule.id != "" and rule.target != "" and
+        (rule.severity = error or rule.severity = warning or rule.severity = info)
+}
+
+rule ActionHasTargetAndEffect {
+    when: action: SemanticActionDef.created
+    ensures: action.id != "" and action.target != "" and
+        (action.effect.kind = "reject" or action.effect.kind = "set_field" or
+         action.effect.kind = "emit_event")
+}
+
+rule ExtensionTableHasId {
+    when: table: ExtensionTableDef.created
+    ensures: table.id != "" and table.fields.count >= 1
+}
+
+rule ResolvedExtensionTableHasIdentity {
+    when: table: ResolvedExtensionTable.created
+    ensures: table.id != "" and table.columns.count >= 0
 }
 
 rule DraftBoundaryHasAggregateRootAndSnapshot {
