@@ -758,6 +758,21 @@ impl NativeRlsAttestation {
     }
 }
 
+/// Structured result of resolving one policy's effective RLS lane against the
+/// output dialect and an explicit native RLS attestation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RlsLaneResolution {
+    pub dialect: Dialect,
+    pub policy_id: String,
+    pub physical_relation: String,
+    pub requested_lane: Option<RlsLane>,
+    pub attested: bool,
+    pub policy_covered: bool,
+    pub relation_covered: bool,
+    pub resolved_lane: RlsLane,
+    pub fail_closed: bool,
+}
+
 /// Resolve the effective lane for one semantic policy against the output
 /// dialect and an explicit native RLS attestation.
 ///
@@ -773,44 +788,77 @@ pub fn resolve_policy_rls_lane(
     physical_relation: &str,
     attestation: Option<&NativeRlsAttestation>,
 ) -> MetaResult<RlsLane> {
-    match policy.lane {
-        None | Some(RlsLane::SemanticFilter) => {
-            resolve_rls_lane(dialect, Some(RlsLane::SemanticFilter), false)
-        }
-        Some(RlsLane::NativeRls) => {
-            // Capability is checked before attestation so non-PG dialects
-            // always fail closed as unsupported, even without attestation.
-            resolve_rls_lane(dialect, Some(RlsLane::NativeRls), true)?;
-            let attestation = attestation.ok_or_else(|| {
-                MetaError::new(format!(
-                    "semantic policy `{}` requests native_rls lane; explicit database-native RLS attestation is required",
-                    policy.id
-                ))
-            })?;
-            attestation.validate()?;
-            if attestation.dialect != dialect {
-                return Err(MetaError::new(format!(
-                    "native RLS attestation dialect `{}` does not match output dialect `{}` for policy `{}`",
-                    attestation.dialect.name(),
-                    dialect.name(),
-                    policy.id
-                )));
-            }
-            if !attestation.attests_policy(&policy.id) {
-                return Err(MetaError::new(format!(
-                    "semantic policy `{}` is not covered by native RLS attestation",
-                    policy.id
-                )));
-            }
-            if !attestation.attests_relation(physical_relation) {
-                return Err(MetaError::new(format!(
-                    "physical relation `{physical_relation}` for policy `{}` is not covered by native RLS attestation",
-                    policy.id
-                )));
-            }
-            Ok(RlsLane::NativeRls)
-        }
+    resolve_policy_rls_lane_report(dialect, policy, physical_relation, attestation)
+        .map(|resolution| resolution.resolved_lane)
+}
+
+/// Resolve one policy lane and return the full attestation/coverage provenance
+/// record.  Errors are the same fail-closed conditions as
+/// [`resolve_policy_rls_lane`].
+pub fn resolve_policy_rls_lane_report(
+    dialect: Dialect,
+    policy: &PolicyDef,
+    physical_relation: &str,
+    attestation: Option<&NativeRlsAttestation>,
+) -> MetaResult<RlsLaneResolution> {
+    let requested_lane = policy.lane;
+    if requested_lane != Some(RlsLane::NativeRls) {
+        let resolved_lane = resolve_rls_lane(dialect, Some(RlsLane::SemanticFilter), false)?;
+        return Ok(RlsLaneResolution {
+            dialect,
+            policy_id: policy.id.clone(),
+            physical_relation: physical_relation.to_string(),
+            requested_lane,
+            attested: false,
+            policy_covered: false,
+            relation_covered: false,
+            resolved_lane,
+            fail_closed: false,
+        });
     }
+    // Capability is checked before attestation so non-PG dialects always
+    // fail closed as unsupported, even without attestation.
+    resolve_rls_lane(dialect, Some(RlsLane::NativeRls), true)?;
+    let attestation = attestation.ok_or_else(|| {
+        MetaError::new(format!(
+            "semantic policy `{}` requests native_rls lane; explicit database-native RLS attestation is required",
+            policy.id
+        ))
+    })?;
+    attestation.validate()?;
+    if attestation.dialect != dialect {
+        return Err(MetaError::new(format!(
+            "native RLS attestation dialect `{}` does not match output dialect `{}` for policy `{}`",
+            attestation.dialect.name(),
+            dialect.name(),
+            policy.id
+        )));
+    }
+    let policy_covered = attestation.attests_policy(&policy.id);
+    if !policy_covered {
+        return Err(MetaError::new(format!(
+            "semantic policy `{}` is not covered by native RLS attestation",
+            policy.id
+        )));
+    }
+    let relation_covered = attestation.attests_relation(physical_relation);
+    if !relation_covered {
+        return Err(MetaError::new(format!(
+            "physical relation `{physical_relation}` for policy `{}` is not covered by native RLS attestation",
+            policy.id
+        )));
+    }
+    Ok(RlsLaneResolution {
+        dialect,
+        policy_id: policy.id.clone(),
+        physical_relation: physical_relation.to_string(),
+        requested_lane,
+        attested: true,
+        policy_covered,
+        relation_covered,
+        resolved_lane: RlsLane::NativeRls,
+        fail_closed: false,
+    })
 }
 
 /// One applied field mask recorded for runtime/emission provenance.

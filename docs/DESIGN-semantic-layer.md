@@ -829,9 +829,11 @@ members:
   PG 必须提供 attestation，其 dialect 必须等于输出 dialect，且 policy id 与物理关系
   必须被覆盖；语义过滤车道不受 attestation 影响。`RewriteContext` 新增
   `native_rls_attestation: Option<&NativeRlsAttestation>` 与
-  `with_native_rls_attestation` builder；parser lowering 对已 attest 的 PG 原生化策略
-  跳过语义 `std.filter` 合成并在 scan/DML 节点记录 `pg.rls.*` provenance（原生 RLS
-  由数据库执行），其余情况 fail-closed。
+  `with_native_rls_attestation` builder；`resolve_policy_rls_lane_report` 返回
+  `RlsLaneResolution { dialect, policy_id, physical_relation, requested_lane, attested,
+  policy_covered, relation_covered, resolved_lane, fail_closed }` 审计记录；parser
+  lowering 对已 attest 的 PG 原生化策略跳过语义 `std.filter` 合成并在 scan/DML 节点
+  记录 `pg.rls.*` provenance（原生 RLS 由数据库执行），其余情况 fail-closed。
 
 ## 8. Policy 与字段/行权限
 

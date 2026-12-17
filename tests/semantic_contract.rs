@@ -1059,6 +1059,16 @@ fn native_rls_attestation_scopes_policy_relation_and_dialect() {
         .with_relation("public.orders")
         .with_provenance(["deployment:pg-native-rls"]);
     assert!(scoped.covers("row.tenant", "PUBLIC.ORDERS"));
+    let report =
+        resolve_policy_rls_lane_report(Dialect::Pg, &policy, "public.orders", Some(&scoped))
+            .unwrap();
+    assert_eq!(report.dialect, Dialect::Pg);
+    assert_eq!(report.policy_id, "row.tenant");
+    assert_eq!(report.physical_relation, "public.orders");
+    assert_eq!(report.requested_lane, Some(RlsLane::NativeRls));
+    assert!(report.attested && report.policy_covered && report.relation_covered);
+    assert_eq!(report.resolved_lane, RlsLane::NativeRls);
+    assert!(!report.fail_closed);
     assert_eq!(
         resolve_policy_rls_lane(Dialect::Pg, &policy, "public.orders", Some(&scoped)).unwrap(),
         RlsLane::NativeRls
@@ -1103,6 +1113,11 @@ fn native_rls_attestation_scopes_policy_relation_and_dialect() {
     // Semantic filter lane remains available regardless of attestation.
     policy.lane = None;
     policy.id = "row.semantic".into();
+    let semantic_report =
+        resolve_policy_rls_lane_report(Dialect::Pg, &policy, "public.orders", None).unwrap();
+    assert_eq!(semantic_report.requested_lane, None);
+    assert!(!semantic_report.attested && !semantic_report.policy_covered);
+    assert_eq!(semantic_report.resolved_lane, RlsLane::SemanticFilter);
     assert_eq!(
         resolve_policy_rls_lane(Dialect::Pg, &policy, "public.orders", None).unwrap(),
         RlsLane::SemanticFilter
