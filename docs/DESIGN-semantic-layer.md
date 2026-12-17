@@ -1,0 +1,839 @@
+# 设计：Semantic Layer —— 实体、聚合、视图、扩展字段与记录版本化
+
+> 状态：关键设计草案（2026-12-17）
+>
+> 范围：`dendro_ir::semantic` 的语义层契约、语义声明的文本权威源、Aggregate
+> （root 由 `Aggregate.root` 指向 Entity，不单设 AggregateRoot 对象）、
+> RecordVersioning（`latest | pinned | inherit`）、实体视图 / BO View、扩展字段规范、
+> 绑定边界与生效规则。
+>
+> 非范围：具体 Rust 类型字段命名（除契约边界外保持可调整）、物理 catalog
+> introspection 查询（继续归 `dendro_ir::meta`）、SQL/OQL 语法、执行器实现、
+> 数据迁移工具实现、数据库 meta schema 的物理表结构。
+>
+> 与现有文档的关系：物理元数据契约继续以 `spec/metadata.allium` 与
+> `docs/DESIGN-*` 为准；语义层不改变 `MetadataSnapshot` / `MetadataProvider` /
+> `RelationKind` 的物理含义。
+
+## 0. 结论摘要
+
+1. **语义关系由文本声明定义，不由 Rust struct 定义。** `AggregateDef`、`EntityDef`、
+   `AggregateMember` 等 Rust 类型只是声明经解析、链接、校验后得到的编译表示。
+   聚合根、成员归属、join、版本继承、扩展点、字段权限、视图投影必须以文本声明为准；
+   不能从物理外键、表名、列名或 Rust 类型布局自动推导，也不能把 Rust 类型当外部契约。
+2. **语义层是独立于物理 catalog 的 IR 层。** 物理层回答“数据库实际存在什么”；语义层
+   回答“业务模型暴露什么、如何绑定到物理层”。不增加 `RelationKind::Entity`，不把实体
+   写入 `MetadataSnapshot.relations`。
+3. **Entity、Aggregate 是不同概念；root 是 Aggregate 内的角色，不是独立对象：**
+   - Entity：概念表，拥有稳定身份、字段、键、语义类型和版本化策略；
+   - Aggregate：通过 `root: entity:<id>` 指定唯一根 Entity，并显式声明 owned 成员
+     （child / extension / detail）及其 join、基数、集合名；
+   - root：只是 `Aggregate.root` 指向的 Entity 角色（聚合实例的入口/版本锚点），
+     不设独立 `AggregateRoot` 身份、`kind` 或元数据对象；owned 成员默认且只能
+     `inherit` root 的版本。
+4. **RecordVersioning 是三态能力**：`latest`、`pinned`、`inherit`。
+   - 独立 Entity / root Entity：`latest`（默认，指当前 scope 的活动 catalog snapshot）
+     或 `pinned`；root 不能 `inherit`。
+   - owned 成员：必须 `inherit`；一个聚合实例只有一份版本，挂在 root/聚合实例上。
+   - 物理承载不在契约中写死，由 Binding / Provider 决定；默认加载语义元数据不执行任何
+     物理 DDL。
+5. **扩展字段规范采用“受控开放 + 强追加 + 显式绑定”**：
+   - 目标必须声明对应 `extensible` 能力；
+   - 扩展只能追加字段、视图字段或聚合成员，不能修改/删除 base 字段、键、root 或既有
+     成员；
+   - 字段有稳定身份、命名空间、类型、空值/默认/计算/写能力、字段级策略和索引 hint；
+   - 同名字段冲突硬错误，不做静默覆盖；
+   - 扩展字段的具体存储方式不进入核心枚举，由 Binding/Provider 的通用 IR 关系计划表达；
+     编译/加载扩展不自动执行 DDL。
+6. **文本表达式一律落到 `dendro-ir` IR，不使用 raw SQL。** 绑定计划、派生表达式、
+   默认值、行/字段条件最终都是 IR（或引用 IR 值）；SQL/OQL 解析仍归 `dendro-parse`。
+7. **活跃快照、记录快照与当前授权正交。** 旧快照只解释数据当时的结构与语义，永远不能
+   绕过当前快照的字段/行权限；`pinned` 引用的快照不可被回收。
+
+## 1. 分层与身份边界
+
+```text
+Semantic 文本声明（权威输入）
+  Entity / Aggregate / View / Extension / Binding / Policy / Type
+        │  parse / link / validate / compile（未来：dendro-parse 或独立 loader）
+        ▼
+SemanticCatalogSnapshot（编译后的语义 IR，不可变、内容寻址）
+  ├── 解析语义名 / 视图展开 / 字段权限 / 版本策略
+  ├── FieldBinding → 关系计划与 IR 表达式
+  └── 扩展来源 / provenance / snapshot id
+        │  bind + rewrite
+        ▼
+PhysicalCatalog (MetadataSnapshot) + RewriteContext + Observability
+        │  dialect lower + emit
+        ▼
+方言 SQL / OQL 执行（不产生隐式 DDL）
+```
+
+### 1.1 两套目录，两个身份空间
+
+| 层 | 对象 | 身份 | 来源 |
+|---|---|---|---|
+| Physical | schema / relation / column / index / constraint / trigger / stats | `ObjectName`、物理关系/列/索引标识 | 数据库 introspection（`dendro_ir::meta`） |
+| Semantic | Entity / Aggregate / View / Extension / Type / Policy / Binding | 语义稳定 ID（`entity:...`、`aggregate:...`、`view:...`、`extension:...#...`） | 文本声明 + 编译快照 |
+
+- `MetadataProvider` 与 `MetadataSnapshot` 只表示物理对象；语义目录通过独立的
+  `SemanticProvider` / `SemanticCatalog` 提供。
+- Binder 解析名字时显式区分 `ResolvedSource::Entity` / `ResolvedSource::View` /
+  `ResolvedSource::Physical`；同名实体与物理表不是同一个身份，不能静默互相覆盖。
+- 语义层的绑定可以引用物理 relation/column，但物理层不反推语义关系。
+  **数据库 FK、唯一约束、列名、表名都只是绑定/校验输入，不能自动成为聚合成员关系、
+  扩展字段或字段权限。**
+
+### 1.2 语义层职责边界
+
+- 与物理 introspection 解耦：物理 schema 变化不一定改变语义定义；语义定义变化也
+  不要求物理 DDL。
+- 与查询前端解耦：语义文本声明定义“是什么、关系是什么、如何约束”；SQL/OQL 的解析、
+  名称绑定、计划展开和最终 emit 仍由 `dendro-parse` 及其 IR 管线负责。
+- 与 gateway 解耦：`dendro-gateway` 仍是 wire 协议层，不承载语义解析/绑定，也不因此
+  增加 SQLite/DuckDB 支持。
+- 语义目录不隐式执行 DDL、不创建视图/表/索引；需要物化或投影时由独立的部署/导出
+  步骤显式完成。
+
+## 2. 文本声明格式（权威源）
+
+### 2.1 顶层 kind 及其职责
+
+`kind` 是声明文件的路由标签，不代表它们都是同类“业务对象”。只有 Entity / Aggregate /
+View 是查询和 API 可见的语义对象：
+
+| kind | 角色 | 是什么 | 不是什么 |
+|---|---|---|---|
+| `Entity` | 语义对象 | 概念表的身份、字段、键、语义类型、扩展点、`versioning` | 不是物理表、不是 `MetadataSnapshot.relations` 元素 |
+| `Aggregate` | 语义对象 / 关系容器 | 以 `root`（Entity 引用）为根的 owned 成员归属、parent/join、collection、cardinality；root 只是此对象内的角色 | 不设 `AggregateRoot` 独立对象/ID；不从物理 FK 推导 |
+| `View` | 语义对象 | 对 Entity/Aggregate 的只读逻辑投影、collection 展开、视图自有只读字段、暴露与权限面（BO View） | 不是 SQL VIEW、不自动物化、不是存储 |
+| `Extension` | 增量层声明 | 针对开启 `extensible` 的 Entity/View/Aggregate 做受控强追加：扩展字段、视图字段/暴露、owned 成员；带稳定扩展 ID/version/namespace | 不是独立查询实体（扩展字段归属目标对象稳定 ID）；不修改 base，不执行 DDL |
+| `Type` | 类型词汇 | 可复用的逻辑类型定义（struct/composite/enum/标量别名等） | 不是表、不是物理列类型，不产生数据库类型 DDL |
+| `Binding` | 实现契约 | 将语义字段/对象映射到物理 relation/column、IR 关系计划、读写表达式，按 scope/dialect/deployment 选择 | 不是语义身份/业务关系，不决定聚合或字段语义，不执行 DDL |
+| `Policy` | 安全契约 | 带稳定 ID 的 action / field / row 访问策略，条件为 IR 表达式 | 不是物理 RLS/GRANT DDL，不能绕过当前快照策略 |
+
+- 查询层只解析 Entity / View（以及其字段）；Aggregate 是约束/展开/版本边界；Extension
+  的字段在编译后归属目标 Entity/View 的字段集合；Type 为字段类型引用；Binding 是
+  物理实现；Policy 在 bind/plan 阶段执行。
+- 扩展字段不会成为一个独立“扩展表实体”供 SQL 直接查询；它由稳定字段 ID
+  `extension:<id>#<field>` 暴露在目标对象上，具体物理计划归 Binding。
+- `Binding` 是物理实现契约，可由单独的 provider/绑定文件产出，不必与语义业务声明同批
+  编辑；但激活快照前必须为该 scope 下每个需要取值的字段解析成功。`Policy` 也可以由
+  独立的策略来源提供，但仍作为不可变快照的一部分生效。
+
+### 2.2 文件与文档约定
+
+- 文件编码 UTF-8；支持 YAML 1.2 与 JSON。一个 YAML 文件可用 `---` 包含多个文档；
+  JSON 文件包含单个文档或顶层声明数组（由 loader 规定，默认单个文档）。
+- 每份声明必须有：
+
+  ```yaml
+  apiVersion: dendro.semantic/v1
+  kind: Entity | Aggregate | View | Extension | Binding | Policy | Type
+  id: <stable-id>
+  ```
+
+- **严格模式**：未知顶层或嵌套字段在对应 `apiVersion` 下是错误，不忽略；枚举/状态值
+  未知是错误。未来添加字段必须提升 `apiVersion` 或进入 namespaced `annotations`。
+- 声明文件内容修改不直接写数据库；同步/发布流程编译出不可变
+  `SemanticCatalogSnapshot` 后才可激活。
+- 声明之间不依赖文件顺序或扩展注册顺序；解析、链接、校验的集合结果必须确定。
+  `provenance` 记录每个声明/字段的来源文件、来源层和内容摘要。
+
+### 2.3 稳定 ID、引用与名称
+
+- 语义对象 ID 形如 `<scope>.<name>`（小写标识符段，全局唯一；一经发布不得复用其
+  语义）。类型化引用带 kind 前缀：
+
+  ```text
+  entity:sales.order
+  aggregate:sales.order
+  view:sales.order.form
+  extension:acme.esg
+  type:common.Money
+  policy:finance.read_credit_limit
+  binding:prod.pg.sales.order
+  ```
+
+- 字段的全局身份：
+  - base 字段：`entity:<entity-id>#<field-id>`
+  - 扩展字段：`extension:<extension-id>#<field-id>`
+  - 视图字段：`view:<view-id>#<field-id>`
+- `field-id` 在所属 Entity/Extension/View 内稳定、不可变；`name` 是暴露名称，可省略
+  （默认等于 `field-id`）。重命名改变 `name` 或视图 `as`，不改变 `id`；
+  旧名称通过 `aliases` 保留并在新名称生效时校验唯一性。删除后不得复用字段 ID。
+- 文本中可以引用完整字段 ID（推荐用于跨对象、扩展和视图），或在同一对象内用裸
+  `field-id`。无法消歧的短名必须报歧义错误，不允许猜。
+- `id` 与 `name` 均需满足声明格式约束；显示标签放 `label` / `description`，不参与
+  身份。
+
+### 2.4 逻辑类型与表达式
+
+- 语义层使用**逻辑类型**，与物理 `SqlType` 分离：
+  - 内置逻辑标量：`boolean`、`integer`、`decimal(p,s)`、`string(max?)`、`text`、
+    `uuid`、`date`、`time`、`timestamp`、`binary`、`json` 等；
+  - `enum(a,b,...)` 或 `ref` 到 `Type` 声明；
+  - 复合类型：`ref` 到一个 `form: struct` 的 `Type`（如 `Money`、`Address`），拥有
+    稳定子字段 ID；逻辑上一个字段，物理展开由 Binding 负责；
+  - 关联/引用类型必须显式声明，不把物理外键当作类型语义。
+- `kind: Type` 的声明示例：
+
+  ```yaml
+  apiVersion: dendro.semantic/v1
+  kind: Type
+  id: common.Money
+  form: struct
+  fields:
+    - { id: amount, type: decimal(18,2), nullable: false }
+    - { id: currency, type: string(3), nullable: false }
+  ```
+
+- **表达式字段**（`derived`、`default`、条件、binding plan 中的表达式）必须是
+  `dendro-ir` 表达式/计划的结构化文本或 canonical IR 形式，或由 `dendro-parse`
+  在编译期解析为 IR 的表达式源文本；**不允许解释为 raw SQL 字符串，也不得在最终
+  SQL 中原样回放输入文本**。编译快照只保存 IR 值/句柄、类型检查结果和诊断用规范化
+  文本；方言差异由 emitter 处理。
+- 表达式引用的字段必须已解析且类型兼容；类型转换必须显式写在 IR 表达式中，不做隐式
+  语义猜测。方言专有函数/属性必须带命名空间（如 `pg.*`），且需要 capability 校验。
+
+## 3. Entity（概念实体）
+
+Entity 是概念表的稳定身份和字段契约，**不内嵌物理表名**。字段值来自哪里由 Binding
+决定；同一个 Entity 可以有按 scope/dialect/deployment 选择的不同 Binding。
+
+```yaml
+apiVersion: dendro.semantic/v1
+kind: Entity
+id: sales.order
+label: Sales Order
+versioning: latest       # latest | pinned | inherit
+extensible:
+  fields: true                  # 允许 Extension 追加字段
+  fieldPolicies: false          # 允许扩展声明自己字段的策略（见 §7.6）
+  indexHints: true              # 允许扩展声明逻辑索引 hint
+keys:
+  - fields: [id]
+    primary: true
+fields:
+  - id: id
+    type: uuid
+    nullable: false
+    writable: false             # 由持久化/生成器提供
+  - id: order_no
+    type: string(32)
+    nullable: false
+    writable: true
+    unique: true
+  - id: subtotal
+    type: decimal(18,2)
+    nullable: false
+    writable: true
+  - id: tax
+    type: decimal(18,2)
+    nullable: false
+    writable: true
+  - id: total_with_tax
+    type: decimal(18,2)
+    nullable: false
+    writable: false
+    derived:
+      op: add
+      args:
+        - { op: field, ref: "entity:sales.order#subtotal" }
+        - { op: field, ref: "entity:sales.order#tax" }
+  - id: state
+    type: enum(draft, confirmed, done, cancelled)
+    nullable: false
+    default: { op: literal, value: draft }
+    writable: true
+```
+
+### 3.1 字段属性规范
+
+| 属性 | 含义与约束 |
+|---|---|
+| `id` | 必填；Entity 内稳定、不可复用 |
+| `name` / `aliases` | 暴露名及旧名；同 Entity 内不得冲突 |
+| `type` | 必填逻辑类型或 `Type` 引用 |
+| `nullable` | 默认 `true`；`false` 表示非空约束 |
+| `key` / `keys` | 由 Entity 级 `keys` 声明；扩展不能修改键 |
+| `default` | 缺失写入/解析时的 IR 值表达式；不得是 raw SQL |
+| `derived` | 只读计算表达式；与持久化声明互斥；出现在查询/视图中按当前快照求值 |
+| `writable` | 默认 `false`；只有可写字段可出现在写计划/扩展写入 |
+| `sensitive` | 默认 `false`；敏感字段受更严格的当前字段策略约束 |
+| `binding` | 可选引用 `binding:<id>`；最终快照必须为每个需要取值的字段解析出恰好一个有效绑定，或由 `derived` 提供值 |
+| `unique` | 逻辑唯一性声明；不等于数据库已验证唯一约束，详见 §8 |
+| `annotations` | 仅 namespaced 扩展属性（如 `acme.esg.*`），不参与身份和基本语义 |
+
+### 3.2 Entity 版本化声明
+
+- `versioning: latest`（默认）：按当前活动快照解释记录，不要求记录携带版本。
+- `versioning: pinned`：Entity 作为独立记录或 root Entity 时，逻辑记录绑定写入时的
+  `snapshotId`，之后按该不可变快照解释，或通过显式适配读取当前快照。
+- `versioning: inherit`：仅在 Entity 是且只能是一个 Aggregate 的 owned 成员时有效；
+  独立解析该 Entity 必须失败除非带有聚合上下文。
+- 作为 Aggregate root 的 Entity 不能声明 `inherit`。`inherit` 实体不能同时是任何聚合
+  的 root，也不能被第二个聚合 owned（见 §5）。
+- 从 `latest` 切换为 `pinned` 或反之，不是追溯性开关：历史记录没有
+  版本标记时必须有显式 legacy baseline / 迁移计划，否则激活失败。
+
+### 3.3 Entity 扩展点声明
+
+`extensible` 是受控开放世界的能力集，默认全为 `false`：
+
+- `fields`：允许 Extension 向本 Entity 追加字段；
+- `fieldPolicies`：允许 Extension 为自己新增的字段声明策略（默认由核心/当前策略治理）；
+- `indexHints`：允许 Extension 声明逻辑索引 hint（非强制物理索引）。
+
+认证/治理层可以拒绝为目标 Entity 打开某能力；扩展尝试使用未声明能力必须报错。
+
+## 4. Aggregate（聚合）与 root 角色
+
+**Aggregate root 不是独立概念/对象**：`Aggregate.root` 字段指向一个 Entity，该 Entity
+在聚合内承担 root 角色（聚合入口、owned 成员挂载点、版本锚点）。不创建
+`AggregateRoot` 种类、稳定 ID 或独立 Rust 对象；聚合行为均从 `Aggregate` 及其 `root`
+引用推导。
+
+**聚合关系必须由文本显式声明。** 物理 FK 可用于验证 join 字段是否存在于物理绑定，
+但不能自动生成 `Aggregate`、成员角色、collection、级联归属或版本继承。
+
+```yaml
+apiVersion: dendro.semantic/v1
+kind: Aggregate
+id: sales.order
+label: Sales Order Aggregate
+root: entity:sales.order
+extensible:
+  members: true
+members:
+  - entity: entity:sales.order_line
+    role: child
+    parent: entity:sales.order
+    ownership: owned
+    collection: lines
+    cardinality: many
+    versioning: inherit
+    join:
+      member_fields: [entity:sales.order_line#order_id]
+      parent_fields: [entity:sales.order#id]
+  - entity: entity:sales.order_loyalty
+    role: extension
+    parent: entity:sales.order
+    ownership: owned
+    collection: loyalty
+    cardinality: one
+    versioning: inherit
+    join:
+      member_fields: [entity:sales.order_loyalty#order_id]
+      parent_fields: [entity:sales.order#id]
+```
+
+对应 owned 成员 Entity 的声明必须包含 `versioning: inherit`：
+
+```yaml
+apiVersion: dendro.semantic/v1
+kind: Entity
+id: sales.order_line
+versioning: inherit
+keys:
+  - fields: [id]
+    primary: true
+fields:
+  - { id: id, type: uuid, nullable: false, writable: false }
+  - { id: order_id, type: uuid, nullable: false, writable: true }
+  - { id: line_no, type: integer, nullable: false, writable: true }
+  - { id: qty, type: integer, nullable: false, writable: true }
+```
+
+### 4.1 成员与关系规则
+
+- 一个 Aggregate 有且只有一个 `root`，root 必须是已声明 Entity；
+- 成员仅支持 `ownership: owned`；owned 成员只能是 child / extension / detail 等聚合
+  所有物；
+- `parent` 必须是 root 或同聚合的 owned 成员；成员关系构成有向无环图；
+- `join` 必须显式列出成员侧字段和父侧字段；字段引用必须存在于对应 Entity，类型可
+  比较，方向符合成员→父；不能使用裸 SQL 或按列名猜测；
+- `collection` 名称在聚合内唯一，用于视图/API 展开；
+- 每个 owned 成员 Entity 只能属于一个 Aggregate；非 owned 的跨聚合引用不属于
+  Aggregate，必须通过独立的关联声明，**不得声明 `inherit`**；
+- `cardinality: one | many` 是声明语义；物理唯一索引/约束是否存在由元数据验证，不能
+  用物理索引替代声明；
+- 删除/级联、事务边界、draft、API 展开等属于 Aggregate 运行时策略，后续章节可扩展；
+  但版本语义以本节和 §5 为准。
+
+### 4.2 聚合版本锚点
+
+- root Entity 的 `versioning` 决定聚合实例的版本策略（`latest` 或
+  `pinned`；不允许 `inherit`）；
+- 所有 owned 成员的 `versioning` 必须为 `inherit`，其锚点**统一是 Aggregate.root
+  指向的 root Entity**，不支持任意 parent 链式继承；
+- 一个聚合实例只有一份版本决策：
+  - `latest` 聚合：整个聚合按当前活动快照解释；
+  - `pinned` 聚合：根实例记录的 `snapshotId` 是整个聚合的唯一版本；
+- 成员物理行不要求各自持有独立版本标记。需要按成员直接查询时，由绑定/计划通过
+  归属键定位根/聚合实例版本载体；找不到聚合上下文必须 fail-closed，不能假设成员有
+  独立版本。
+
+## 5. RecordVersioning 与数据解释
+
+### 5.1 三态枚举
+
+```rust
+// 编译后的语义 IR 表示；权威行为由文本声明及本节规则定义
+pub enum RecordVersioning {
+    Latest,
+    Pinned,
+    Inherit,
+}
+```
+
+| 文本值 | 编译 IR | 允许位置 | 记录版本来源 | 数据解释 |
+|---|---|---|---|---|
+| `latest` | `Latest` | 独立 Entity、root Entity | 无记录级版本标记 | 当前 scope 活动 `snapshotId`；变更需兼容或迁移 |
+| `pinned` | `Pinned` | 独立 Entity、root Entity | 逻辑记录/聚合实例绑定写入时 `snapshotId` | 该 `snapshotId`（或显式 upcast 到当前快照） |
+| `inherit` | `Inherit` | 仅 owned 成员 Entity 与 Aggregate member | 所属 Aggregate 实例的 root 版本 | 与 root 同一快照；无聚合上下文时拒绝独立解析 |
+
+命名说明：文本契约统一使用 `latest | pinned | inherit`。`latest` 始终指**当前 scope
+的 active catalog snapshot**，不指某个 Entity/字段的“最新编辑版本”；`pinned` 指记录
+绑定写入时的不可变 snapshot；`inherit` 固定继承所属聚合 root 实例的版本。
+
+### 5.2 聚合实例的读写事务语义
+
+- **新建聚合**：root 与所有 owned 成员在一个逻辑事务中创建，统一绑定当前活动
+  `snapshotId`；如果 root 是 `pinned`，该 `snapshotId` 固化到聚合实例的
+  版本载体。
+- **读取聚合**：先从 root/聚合实例的版本载体解析版本；owned 成员通过 `inherit` 共享。
+  `pinned` 读取默认按写入快照解释；只有显式 upcaster/读取模式才转换到当前
+  快照。
+- **修改聚合**：整个聚合的 root、owned 子实体、扩展成员在同一事务、同一解析版本下
+  处理。对 `pinned` 的旧聚合，若要使用新元数据，必须执行显式的
+  **aggregate upgrade**（整聚合转换/验证到目标快照）；不允许隐式把 root 升到新快照
+  而成员仍停在旧快照。
+- **查询固定快照**：一次查询/事务在开始时解析并固定 `snapshotId`；快照激活切换只影响
+  之后开始的事务。
+- **版本载体**：根/聚合实例的逻辑版本标记由 Binding/Provider 决定物理承载（系统字段、
+  旁路版本表、文档 envelope 等）；不要求修改所有既有业务表结构，也不把具体承载写进
+  Entity 语义。
+
+### 5.3 激活与兼容性
+
+- `latest` 实体/聚合的快照激活必须通过兼容性检查：
+  - 兼容变更示例：追加带默认值/可空/可计算字段、追加不冲突的视图字段、扩大可空性等；
+  - 破坏性变更示例：删除字段、改变类型语义、改变绑定的键语义、更改计算语义、扩大
+    必填性、删除/替换既有字段、改变 root/成员 join：必须伴随显式迁移或拒绝激活。
+- `pinned` 数据可在新快照下继续按旧快照解释；需要支持历史快照保留和显式
+  upcast 链。旧快照只提供结构/值语义，**当前安全策略始终覆盖历史读取**。
+- 回落/关闭版本化能力前必须完成数据迁移或显式归档；不能直接丢弃仍被引用的快照。
+
+## 6. View（实体视图 / BO View）
+
+View 是语义层的只读投影/暴露面，独立于数据库 SQL VIEW。它不拥有物理对象，默认不生成
+DDL。
+
+```yaml
+apiVersion: dendro.semantic/v1
+kind: View
+id: sales.order.form
+label: Sales Order Form
+target: aggregate:sales.order
+select:
+  - "*"                                  # 目标 root/聚合可见字段
+  - "lines.*"                            # owned collection 展开
+  - field: "extension:acme.esg#eco_level"
+    as: eco_level
+exclude:
+  - "entity:sales.order#notes"
+fields:
+  - id: line_count
+    type: integer
+    nullable: false
+    derived:
+      op: count
+      input: { op: collection, ref: "lines" }
+persistence: inline                        # inline（默认）| runtime-cte
+extensible:
+  fields: false
+```
+
+### 6.1 视图语义
+
+- `target` 必须是一个 Entity 或 Aggregate 引用；不是物理 relation。
+- `select`：
+  - `"*"` 展开目标（root/entity）当前快照中可见字段，包括匹配的扩展字段（受当前字段
+    策略和扩展可见性约束）；
+  - `"<collection>.*"` 展开 owned 成员字段；`<collection>.<field>` 选择单个字段；
+  - 显式字段 ref 只暴露指定字段；引用不存在的字段（例如未安装的扩展字段）在编译
+    快照时报错；
+  - `as` 只改变视图输出名，不改变字段稳定 ID；
+  - 字段名冲突在展开后必须报错（需显式 `as` 或 `exclude` 解决）。
+- `exclude` 在 `select` 展开后移除字段；不能移除视图显式自有字段的必需部分。
+- `fields` 是视图自有字段，必须是 `derived` 且只读；表达式只能引用目标/已选字段及
+  允许的 IR 表达式；视图自有字段没有存储绑定。
+- View 的版本语义解析自 target：
+  - target 为 `latest` Entity：按当前活动快照；
+  - target 为 `pinned` Entity 或 pinned 聚合：默认按记录/聚合实例快照；
+  - 基于 `inherit` 成员建视图必须把聚合上下文加入解析；缺少聚合上下文 fail-closed。
+- `persistence: runtime-cte` 仅指示查询展开策略；`inline` 为默认。**`materialized` /
+  物理 VIEW / 物化表不是加载 View 的副作用**；如需要，由独立部署投影器生成并记录
+  provenance，不能反过来改变语义 View 身份。
+- View 的扩展点（`extensible.fields`）默认关闭；开启后 Extension 只能追加视图字段或
+  显式暴露可解析字段，不能修改既有选择/排除/自有字段（详见 §7.8）。
+
+## 7. 扩展字段规范（Extension）
+
+### 7.1 扩展的定位与硬约束
+
+扩展是对既有语义对象的**声明式增量**，不是对物理表结构的修改：
+
+1. **受控开放**：目标必须显式开启对应 `extensible` 能力；
+2. **强追加**：只能新增元素；不能替换、删除或修改 base 字段、键、root、已有成员、
+   既有视图字段或 base 策略；
+3. **无隐式 DDL**：编译/加载/激活扩展不产生 `ALTER TABLE`、`CREATE VIEW`、`CREATE
+   INDEX` 等物理变更；需要物理落地时由独立部署/投影步骤显式完成；
+4. **无 raw SQL**：扩展表达式、默认值、绑定计划全部使用 IR 表示；
+5. **确定性与冲突失败**：不按加载顺序覆盖；同名字段、同 ID 扩展、同集合名等冲突
+   直接报错；
+6. **当前安全策略优先**：扩展不能扩大目标已有权限；历史快照不能绕过当前策略。
+
+### 7.2 扩展声明格式
+
+```yaml
+apiVersion: dendro.semantic/v1
+kind: Extension
+id: acme.esg
+version: "1.0.0"
+namespace: acme
+owner: "ACME Industry Team"
+target: entity:sales.order
+fields:
+  - id: eco_level
+    name: eco_level
+    type: string(1)
+    nullable: true
+    default: { op: literal, value: "B" }
+    writable: true
+    sensitive: false
+    binding: binding:acme.esg.sales_order_eco_level
+    indexHints:
+      - id: ix_sales_order_eco_level
+        fields: [entity:sales.order#eco_level]
+        unique: false
+```
+
+- `id`：扩展全局稳定 ID，建议带提供方命名空间（如 `acme.esg`）；同一快照内唯一，
+  不得复用为不同语义；
+- `version`：扩展版本字符串，仅作发布/审计/兼容识别；运行语义以快照内容与稳定 ID
+  为准；
+- `namespace` / `owner`：治理和 provenance 信息；不自动授予权限；
+- `target`：必须是已存在的 Entity / View / Aggregate；跨目标扩展应拆分为多份声明；
+- 扩展字段的全局身份是 `extension:<extension-id>#<field-id>`，不因 `name` 或显示
+  label 改变而改变。
+
+### 7.3 扩展字段属性规范
+
+除具备 §3.1 base 字段的语义属性外，扩展字段还必须满足：
+
+| 属性 | 规则 |
+|---|---|
+| `id` | 扩展内稳定唯一；不得复用旧字段 ID 表达不同语义 |
+| `name` | 可选暴露名，默认 `id`；与目标 Entity 当前字段名冲突必须报错 |
+| `type` | 必填逻辑类型/`Type` 引用；必须经类型检查 |
+| `nullable` | 追加到已有数据的 latest 目标时，默认必须可空或提供 `default`/`derived`，否则激活失败 |
+| `default` | 可选 IR 值表达式；用于缺失写入/缺失存储值时的语义；不接受 raw SQL |
+| `derived` | 只读计算表达式；不得同时要求可写或物理绑定写计划 |
+| `writable` | 默认 `false`；为 `true` 时必须存在可解析写绑定（或由 provider 提供写计划） |
+| `binding` | 引用 `binding:<id>` 或由 target/provider 解析；最终快照必须为每个非 `derived` 字段解析出恰好一个有效值绑定 |
+| `sensitive` | 默认 `false`；`true` 时无显式字段授权则读脱敏/拒绝、写拒绝（按当前策略） |
+| `indexHints` | 仅逻辑访问路径 hint；`unique: true` 也不是物理强制约束，不能作为正确性改写依据 |
+| `annotations` | 必须 namespaced（如 `acme.esg.*`），只影响可观测/展示/治理，不改变核心身份 |
+
+**值来源唯一性**：一个扩展字段要么由 `derived` 给出，要么由恰好一个绑定给出值；
+两者同时存在或同时缺失（且非只读派生）均报错。
+
+### 7.4 扩展字段与物理存储（无固定 storage 枚举）
+
+不把 JSONB / sidecar / 扩展表等存储形态写入核心 `FieldStorage` 枚举。扩展字段值由
+`Binding` / Provider 通过通用关系计划与 IR 表达式提供：
+
+- 扩展字段可以映射到既有物理列、既有 JSON 路径、扩展表 join、计算表达式或 provider
+  实现的任意计划；
+- 具体存储方式属于 deployment/scope 的绑定选择，不是 Entity 的身份或扩展语义；
+- 扩展声明可以引用 `binding:<id>`，也可以提供厂商定义的默认绑定策略，但激活前必须
+  解析并验证；
+- 任何写映射都必须声明 key-preserving/可逆性；不可写字段尝试写入必须失败。
+
+示意（具体 Binding 语法以后续 binding 规范为准；这里只表达契约边界，所有 op 均为 IR，
+不是 raw SQL）：
+
+```yaml
+apiVersion: dendro.semantic/v1
+kind: Binding
+id: acme.esg.sales_order_eco_level
+target: extension:acme.esg#eco_level
+scope:
+  dialect: pg
+  deployment: prod
+value:
+  op: project
+  source:
+    op: scan
+    relation: public.orders
+  columns:
+    eco_level:
+      op: function
+      name: std.json_get
+      args:
+        - { op: field, column: extmap }
+        - { op: literal, value: "eco_level" }
+write:
+  # 可选；声明写回计划与 key 约束，缺失时字段不可写
+  op: update
+  relation: public.orders
+  keys: [id]
+  columns:
+    extmap:
+      op: function
+      name: std.json_set
+      args:
+        - { op: field, column: extmap }
+        - { op: literal, value: "eco_level" }
+        - { op: field, ref: "extension:acme.esg#eco_level" }
+```
+
+- 对已有表默认不要求新增物理列；若部署把某字段绑定到真实列/扩展表/索引，由部署
+  绑定与迁移负责，并记录变更，不改变 Entity/Field 逻辑身份。
+- 绑定表达式中的物理 relation/column 只作为 Binding 的输入；Entity/Extension 文本
+  不包含物理表名。
+
+### 7.5 命名、冲突与版本生命周期
+
+- 同一 Extension 内字段 ID 唯一；同一快照内 Extension ID 唯一。
+- 扩展字段 `name` 与目标 Entity 已有字段/其他扩展暴露字段冲突 → 编译错误；可在 View
+  中用 `as` 显式重命名，不能静默覆盖。
+- 多个扩展之间无优先级合并；所有扩展作为集合按稳定 ID 处理，出现任何语义冲突直接
+  拒绝快照，不依赖文件加载顺序。
+- 字段 ID 语义终身稳定、不可复用；删除扩展字段必须通过新快照显式移除，并在历史
+  快照/迁移中保留 tombstone；旧 `pinned` 记录仍引用旧快照时，新扩展不得复用
+  其字段 ID。
+- 扩展卸载等于生成没有该扩展的新快照，不是原地删除历史定义；对 latest 目标
+  移除字段是破坏性变更，需要兼容性检查/迁移；对 pinned 数据至少保留旧快照可解析。
+
+### 7.6 扩展字段权限
+
+- 扩展不能放宽目标 Entity/View 的既有权限；目标实体/操作被拒时，扩展字段也不可见/
+  不可写。
+- 扩展新增字段默认继承目标对象在对应动作上的既有权限上限，但受当前快照的字段策略
+  约束；`sensitive: true` 字段默认读脱敏/不可读、不可写，除非当前快照的字段策略显式
+  授权。
+- 仅当目标 `extensible.fieldPolicies: true` 时，扩展才可为自己新增的字段追加
+  `Policy` 声明；扩展不得修改 base 字段或 base 策略。
+- 运行期授权始终使用当前有效策略；`pinned` 的旧策略只作审计，不能作为访问
+  绕过。
+
+### 7.7 扩展的索引与统计
+
+- `indexHints` 是模型建议；默认不声明物理强制。物理索引是否存在、是否唯一，仍以
+  `MetadataSnapshot` 和 Binding 链接为准。
+- 只有物理已强制/已验证的索引才能用于 DISTINCT/JOIN 消除等正确性改写；逻辑
+  `unique: true` hint 只可用于代价优化提示，不能改变结果正确性。
+- 扩展字段统计/观测与 base 字段一样来自当前快照/观测 provider；模型声明与运行时事实
+  必须可区分。
+
+### 7.8 扩展 View（视图字段）
+
+当 Extension 的 `target` 是 View 且该 View `extensible.fields: true`：
+
+- 扩展可以追加**视图自有字段**（必须 `derived` 且只读），或 `expose` 目标中可解析
+  的实体/扩展字段并指定 `as`；
+- 不能修改 View 的 `target`、`select`、`exclude`、已有字段、持久化策略或 base 权限；
+- 视图扩展字段不创建物理列，不引入存储绑定；若底层需要持久化字段，应另行对 Entity
+  声明 Extension 并由 View 选择暴露；
+- 视图扩展字段与已有输出名冲突必须报错（或由扩展显式 `as` 解决）。
+
+示例：
+
+```yaml
+apiVersion: dendro.semantic/v1
+kind: Extension
+id: acme.esg.form
+version: "1.0.0"
+target: view:sales.order.form
+fields:
+  - id: eco_level_display
+    name: eco_level_display
+    type: string(1)
+    nullable: true
+    derived:
+      op: field
+      ref: "extension:acme.esg#eco_level"
+```
+
+### 7.9 扩展 Aggregate（聚合成员）
+
+当 Extension 的 `target` 是 Aggregate 且该 Aggregate `extensible.members: true`：
+
+- 只能追加新的 owned 成员实体（必须已在同一快照声明或由同一扩展包提供；
+  不在其他聚合已 owned）；不能修改 root、已有成员、collection 或 join；
+- 新成员必须满足 §4 全部约束，特别是 `versioning: inherit`、显式 join 字段、唯一
+  collection、无环归属；
+- 新成员 Entity 若需扩展字段，应针对该 Entity 声明 Extension 或使用扩展包内定义的
+  Entity 字段；
+- 移除/替换成员不是扩展能力，只能通过新快照的显式破坏性变更/迁移完成。
+
+```yaml
+apiVersion: dendro.semantic/v1
+kind: Extension
+id: acme.esg.aggregate
+version: "1.0.0"
+target: aggregate:sales.order
+members:
+  - entity: entity:acme.esg.sales_order_esg
+    role: extension
+    parent: entity:sales.order
+    ownership: owned
+    collection: esg
+    cardinality: one
+    versioning: inherit
+    join:
+      member_fields: [entity:acme.esg.sales_order_esg#order_id]
+      parent_fields: [entity:sales.order#id]
+```
+
+## 8. Policy 与字段/行权限
+
+Policy 是语义快照的一部分，文本声明必须以稳定 ID 和显式作用域表示；条件表达式使用
+IR，不存 raw SQL。
+
+```yaml
+apiVersion: dendro.semantic/v1
+kind: Policy
+id: finance.read_credit_limit
+resource: entity:sales.order
+fields: [entity:sales.order#credit_limit]
+actions: [read]
+effect: allow
+roles: [finance.reader]
+# condition: <IR 表达式，可选；行级过滤/字段级判定>
+```
+
+规则摘要：
+
+- 字段级策略与行级策略均在当前快照求值；binder 必须让隐藏/拒绝字段对查询不可解析
+  或脱敏，不能先展开再依赖事后过滤；
+- 行级条件作为 IR 表达式下推到绑定计划/查询计划；执行层/方言层负责 lowering；
+- 扩展只能追加对自有字段的限制性策略（需 target 开启 `fieldPolicies`），不能创建
+  放宽 base 的策略；
+- 旧 `pinned` 快照中的权限记录不得用于绕过当前快照策略；
+- 物理行级 RLS 仍由数据库元数据/执行层能力决定，语义层策略不等于自动物理 RLS；
+  若无法在下层执行，必须按既有安全边界降级或拒绝，不能假装已下推。
+
+## 9. Binding 契约（物理落地边界）
+
+Binding 是语义字段与物理关系/表达式之间的显式实现映射；其具体文件/存储形态可由
+provider 或后续 binding 规范实现，但必须满足：
+
+1. **引用物理对象**：只能通过物理 `ObjectName` / relation / column / IR scan 等明确
+   引用物理 catalog；引用必须由当前 `MetadataSnapshot` 验证存在；
+2. **作用域**：`scope` 至少包含 dialect 与部署/租户上下文（可选字段由 provider 定义）；
+   同一 scope 内同一目标只能解析出恰好一个有效 binding，缺失/歧义 fail-closed；
+3. **输出契约**：projection 输出的字段集合/类型必须覆盖目标字段（base 或扩展）；
+   不能输出未声明字段作为目标字段；
+4. **表达式 IR**：所有值/过滤/连接/写回表达式是 IR 计划，不允许 raw SQL 字符串；
+   方言专有属性必须 namespaced 且经能力表检查；
+5. **写映射**：`writable: true` 字段必须有可验证写计划、主键/版本检查和 key 保持
+   条件；否则只读；
+6. **不产生隐式 DDL**：binding 解析/查询不创建物理对象；
+7. **索引溯源**：binding/查询使用的物理索引必须来自 `MetadataSnapshot` 并有来源；
+   逻辑 `unique`/hint 不能冒充物理强制约束。
+
+Entity/Extension 文本不内嵌物理表；Binding 是唯一允许引用物理 relation/column 的
+位置。这样同一 Entity 可以在不同方言/部署下绑定到不同物理结构，而语义身份不变。
+
+## 10. 编译、链接、校验与不可变量
+
+### 10.1 编译流程（确定性）
+
+```text
+declarations (YAML/JSON text)
+  │ 1. parse strict schema（语法/未知字段/id 格式；错误带 file:line:col）
+  │ 2. link references（Entity/Type/View/Aggregate/Extension/Binding/Policy）
+  │ 3. type-check + IR expression lowering
+  │ 4. apply extension sets（冲突检测；不改 base）
+  │ 5. validate aggregates + versioning + extensibility
+  │ 6. resolve bindings per scope + write plans
+  │ 7. compatibility check against previous active snapshot（按实体/聚合策略）
+  ▼
+SemanticCatalogSnapshot（immutable, content-addressed, provenance）
+```
+
+任何步骤失败都不能产生部分生效快照；诊断必须定位声明文件和引用路径。
+
+### 10.2 必须由实现/后续 Allium spec 强制的不变量
+
+**声明与身份**
+
+1. 所有声明有 `apiVersion`、`kind`、稳定 `id`；未知字段/未知状态值拒绝。
+2. ID 或字段 ID 不重复、不复用；引用均解析到正确 kind 的对象；跨对象字段引用必须
+   完整且类型兼容。
+3. 文本声明是聚合、扩展、视图、版本策略的唯一权威来源；物理 FK/introspection 不得
+   自动生成这些语义关系。
+4. 所有表达式/绑定/默认值/策略条件编译为 `dendro-ir` IR，不保留 raw SQL 回放路径。
+
+**Entity / Aggregate / Versioning**
+
+5. Entity 与物理 relation 属于不同身份空间；`MetadataSnapshot.relations` 不含 Entity。
+6. 每个 Aggregate 有且仅有一个 root Entity；成员关系无环；每个 owned 成员 Entity
+   最多属于一个 Aggregate；`parent` 合法；`collection` 唯一。
+7. `Aggregate.root` 指向的 root Entity 的 `versioning` 不得为 `inherit`；owned 成员
+   及其 Entity 声明必须为 `inherit`；锚点统一是 root Entity，不允许依赖加载顺序或链式
+   继承。
+8. 聚合实例只有一个版本载体；owned 成员不拥有独立竞争版本；缺少聚合上下文的
+   `inherit` 解析必须 fail-closed。
+9. `latest` 兼容性检查必须拒绝破坏性激活；`pinned` 只引用保留的
+   不可变快照，不覆盖历史；切换版本化模式需显式迁移/基线。
+10. 旧快照解释不能绕过当前策略；当前策略始终覆盖历史读取。
+
+**Views**
+
+11. View target 为 Entity/Aggregate；字段选择/排除展开确定；不存在或不可见字段不
+    得静默忽略；字段名冲突必须显式解决。
+12. View 自有字段只读 derived；View 默认不创建物理 VIEW/物化表；`materialized`
+    只能通过独立显式投影产生。
+13. `*` 只展开当前快照/上下文可见字段；显式列表不因未来扩展而改变输出名（除非引用
+    的是动态扩展字段并已重新编译快照）；策略裁剪与扩展暴露一致。
+
+**Extension**
+
+14. 扩展只能作用于开启相应 `extensible` 能力的目标；只能追加，不能改 base 字段、
+    键、root、既有成员、已有视图字段或 base 策略。
+15. 扩展字段有稳定 ID、类型、唯一值来源（`derived` XOR `binding`）；不可写/写计划
+    校验、空值/默认兼容规则在激活前完成；无隐式 DDL。
+16. 扩展字段名冲突/重复扩展/重复集合名/同 ID 不同语义均硬错误；不做优先级覆盖；
+    扩展处理与输入顺序无关。
+17. 扩展字段权限不扩大 base 权限；`sensitive` 默认收紧；扩展 `indexHints`/
+    `unique` 不成为物理强制约束，不用于正确性改写。
+18. 扩展 View 只追加只读派生/显式暴露字段；扩展 Aggregate 只追加 owned 成员。
+
+**Binding / Runtime**
+
+19. 每个需要取值的 base/扩展字段在目标 scope 解析出恰好一个有效 binding；缺失、
+    歧义、类型不匹配 fail-closed。
+20. Binding 只引用已验证的物理对象；逻辑/物理索引来源分离；逻辑声明不冒充强制约束。
+21. 名称解析显式区分 Entity、View、Physical；同名歧义报错，不隐式覆盖。
+22. 查询/事务固定 `snapshotId`；快照激活只影响后续事务；query/binder/emit 不执行
+    隐式 DDL；SQL 解析与表达式 lowering 保持在 `dendro-parse` / `dendro-ir` 边界，
+    gateway 只处理 wire 协议。
+
+## 11. 非目标与后续工作
+
+- 具体的 `dendro_ir::semantic` Rust 类型、模块划分与 Allium spec
+  （建议后续新增 `spec/semantic.allium`，并将本节不变量纳入 `check`/`analyse`）；
+- 完整 Binding/关系计划文本语法与 Provider 接口；
+- OQL/BO API 展开、draft、状态机、事务/级联删除策略（由 Aggregate 运行时规范另行定义）；
+- 物化/导出工具（把语义 View/字段投影为 DDL/物化表）与数据迁移/upcaster 实现；
+- 物理 meta schema 的持久化表结构（可存编译快照、激活指针、来源摘要/审计，但不改变
+  本文字义）；
+- 细粒度权限 DSL 与数据库原生 RLS/字段脱敏的完整 lowering 矩阵。
+
+后续实现任何一项时，先更新本设计或新增对应专项规范，再写测试；不得从实现反推改变
+文本声明语义，也不得用物理 introspection 结果替代语义声明。

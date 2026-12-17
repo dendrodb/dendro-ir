@@ -76,6 +76,7 @@ pub mod scalar;
 pub mod schedule;
 pub mod scram;
 pub mod security;
+pub mod semantic;
 pub mod schema_std_gen;
 pub mod telemetry;
 pub mod tls;

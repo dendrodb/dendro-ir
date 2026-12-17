@@ -1,0 +1,887 @@
+//! Semantic layer contract: entities, aggregates, views, extensions, bindings,
+//! policies, logical types and record versioning.
+//!
+//! This module is the **compiled semantic IR** shared by text-declaration
+//! loaders, providers and the SQL frontend.  Declaration text is the
+//! authoritative source; these Rust types are the resolved representation.
+//! Semantic objects are distinct from the physical catalog in [`crate::meta`]:
+//! an entity is not a `RelationMetadata`, and a binding is the only place that
+//! references physical relations.
+//!
+//! See `docs/DESIGN-semantic-layer.md` for the full contract.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::channel::Dialect;
+use crate::meta::{MetaError, MetaResult, TableName};
+
+pub const SEMANTIC_API_VERSION: &str = "dendro.semantic/v1";
+
+fn default_true() -> bool {
+    true
+}
+
+/// Record-level metadata version interpretation policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordVersioning {
+    /// Resolve against the current active catalog snapshot for the scope.
+    #[default]
+    Latest,
+    /// Pin the logical record / aggregate instance to its write-time snapshot.
+    Pinned,
+    /// Owned aggregate member: inherit the aggregate root instance's version.
+    Inherit,
+}
+
+/// Capabilities a semantic target exposes to extensions (default closed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExtensibleCapabilities {
+    pub fields: bool,
+    pub field_policies: bool,
+    pub index_hints: bool,
+    pub members: bool,
+}
+
+/// A structured semantic expression.  The inner JSON value must be an object
+/// carrying an `op` field at the top level; raw SQL strings are not allowed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SemanticExpr(pub serde_json::Value);
+
+impl SemanticExpr {
+    pub fn value(&self) -> &serde_json::Value {
+        &self.0
+    }
+}
+
+/// Logical index hint attached to an extension field (never physical DDL and
+/// never a correctness-enforced uniqueness claim).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SemanticIndexHint {
+    pub id: String,
+    #[serde(default)]
+    pub fields: Vec<String>,
+    #[serde(default)]
+    pub unique: bool,
+}
+
+/// One logical field of an entity, view or extension.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SemanticFieldDef {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(rename = "type")]
+    pub type_name: String,
+    #[serde(default = "default_true")]
+    pub nullable: bool,
+    #[serde(default)]
+    pub writable: bool,
+    #[serde(default)]
+    pub sensitive: bool,
+    #[serde(default)]
+    pub unique: bool,
+    #[serde(default)]
+    pub default: Option<SemanticExpr>,
+    #[serde(default)]
+    pub derived: Option<SemanticExpr>,
+    #[serde(default)]
+    pub binding: Option<String>,
+    #[serde(default)]
+    pub index_hints: Vec<SemanticIndexHint>,
+    #[serde(default)]
+    pub annotations: BTreeMap<String, String>,
+    /// Owning extension id for extension-added fields; `None` for base/view fields.
+    #[serde(default)]
+    pub extension_id: Option<String>,
+}
+
+impl SemanticFieldDef {
+    pub fn exposed_name(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.id)
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.id.as_str())
+            .chain(std::iter::once(self.exposed_name()))
+            .chain(self.aliases.iter().map(String::as_str))
+    }
+}
+
+/// A key declaration (primary or secondary logical key).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SemanticKeyDef {
+    #[serde(default)]
+    pub fields: Vec<String>,
+    #[serde(default)]
+    pub primary: bool,
+}
+
+/// Logical entity definition (concept table).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EntityDef {
+    pub id: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub versioning: RecordVersioning,
+    #[serde(default)]
+    pub extensible: ExtensibleCapabilities,
+    #[serde(default)]
+    pub keys: Vec<SemanticKeyDef>,
+    #[serde(default)]
+    pub fields: Vec<SemanticFieldDef>,
+    #[serde(default)]
+    pub provenance: Vec<String>,
+}
+
+impl EntityDef {
+    pub fn entity_ref(&self) -> String {
+        format!("entity:{}", self.id)
+    }
+
+    pub fn field(&self, name_or_id: &str) -> Option<&SemanticFieldDef> {
+        self.fields
+            .iter()
+            .find(|field| field.names().any(|n| n.eq_ignore_ascii_case(name_or_id)))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemberRole {
+    Child,
+    Extension,
+    Detail,
+}
+
+impl Default for MemberRole {
+    fn default() -> Self {
+        MemberRole::Child
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cardinality {
+    One,
+    #[default]
+    Many,
+}
+
+/// Explicit join mapping between an owned member and its parent.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AggregateJoin {
+    #[serde(default)]
+    pub member_fields: Vec<String>,
+    #[serde(default)]
+    pub parent_fields: Vec<String>,
+}
+
+/// One owned member of an aggregate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AggregateMemberDef {
+    pub entity: String,
+    #[serde(default)]
+    pub role: MemberRole,
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub ownership: Option<String>,
+    #[serde(default)]
+    pub collection: Option<String>,
+    #[serde(default)]
+    pub cardinality: Cardinality,
+    #[serde(default)]
+    pub versioning: RecordVersioning,
+    #[serde(default)]
+    pub join: AggregateJoin,
+}
+
+/// Aggregate / business-object container.  `root` points to the entity that
+/// plays the root role; there is no separate AggregateRoot object or id.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AggregateDef {
+    pub id: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    pub root: String,
+    #[serde(default)]
+    pub extensible: ExtensibleCapabilities,
+    #[serde(default)]
+    pub members: Vec<AggregateMemberDef>,
+    #[serde(default)]
+    pub provenance: Vec<String>,
+}
+
+impl AggregateDef {
+    pub fn aggregate_ref(&self) -> String {
+        format!("aggregate:{}", self.id)
+    }
+}
+
+/// One item in a view selection list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewSelectItem {
+    /// `*`, `<collection>.*`, `<collection>.<field>`, or a field reference.
+    pub path: String,
+    #[serde(default)]
+    pub alias: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewPersistence {
+    /// Query-expanded inline; no physical object is created.
+    #[default]
+    Inline,
+    /// Query-expanded runtime CTE; no physical object is created.
+    RuntimeCte,
+}
+
+/// Logical view / BO View definition.  Never an implicit SQL VIEW.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ViewDef {
+    pub id: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    pub target: String,
+    #[serde(default)]
+    pub select: Vec<ViewSelectItem>,
+    #[serde(default)]
+    pub exclude: Vec<String>,
+    #[serde(default)]
+    pub fields: Vec<SemanticFieldDef>,
+    #[serde(default)]
+    pub persistence: ViewPersistence,
+    #[serde(default)]
+    pub extensible: ExtensibleCapabilities,
+    #[serde(default)]
+    pub provenance: Vec<String>,
+}
+
+impl ViewDef {
+    pub fn view_ref(&self) -> String {
+        format!("view:{}", self.id)
+    }
+}
+
+/// A view-extension exposure entry (expose an existing field under a name).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewExposeDef {
+    pub field: String,
+    #[serde(default)]
+    pub alias: Option<String>,
+}
+
+/// Extension: additive layer targeting an extensible entity, view or aggregate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtensionDef {
+    pub id: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub namespace: Option<String>,
+    #[serde(default)]
+    pub owner: Option<String>,
+    pub target: String,
+    #[serde(default)]
+    pub fields: Vec<SemanticFieldDef>,
+    #[serde(default)]
+    pub expose: Vec<ViewExposeDef>,
+    #[serde(default)]
+    pub members: Vec<AggregateMemberDef>,
+    #[serde(default)]
+    pub provenance: Vec<String>,
+}
+
+impl ExtensionDef {
+    pub fn extension_ref(&self) -> String {
+        format!("extension:{}", self.id)
+    }
+}
+
+/// Scope selector for a physical binding.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BindingScope {
+    #[serde(default)]
+    pub dialect: Option<Dialect>,
+    #[serde(default)]
+    pub deployment: Option<String>,
+    #[serde(default)]
+    pub tenant: Option<String>,
+}
+
+/// One field value mapping in a binding.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BindingFieldDef {
+    #[serde(default)]
+    pub column: Option<String>,
+    #[serde(default)]
+    pub expr: Option<SemanticExpr>,
+}
+
+impl BindingFieldDef {
+    pub fn physical_column(&self) -> Option<&str> {
+        self.column.as_deref()
+    }
+}
+
+/// Physical implementation binding for an entity (only place physical
+/// relations are referenced from the semantic layer).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BindingDef {
+    pub id: String,
+    /// `entity:<id>` (extension fields are bound through their target entity).
+    pub target: String,
+    #[serde(default)]
+    pub scope: BindingScope,
+    /// Physical relation name (`table` or `schema.table`).
+    pub relation: String,
+    #[serde(default)]
+    pub fields: BTreeMap<String, BindingFieldDef>,
+    #[serde(default)]
+    pub write: Option<SemanticExpr>,
+    #[serde(default)]
+    pub annotations: BTreeMap<String, String>,
+    #[serde(default)]
+    pub provenance: Vec<String>,
+}
+
+impl BindingDef {
+    pub fn binding_ref(&self) -> String {
+        format!("binding:{}", self.id)
+    }
+
+    pub fn relation_table_name(&self) -> TableName {
+        match self.relation.rsplit_once('.') {
+            Some((schema, name)) if !schema.is_empty() && !name.is_empty() => {
+                TableName::qualified(schema, name)
+            }
+            _ => TableName::simple(self.relation.clone()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PolicyEffect {
+    #[default]
+    Allow,
+    Deny,
+}
+
+/// Field / row access policy contract (not physical GRANT/RLS DDL).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PolicyDef {
+    pub id: String,
+    pub resource: String,
+    #[serde(default)]
+    pub fields: Vec<String>,
+    #[serde(default)]
+    pub actions: Vec<String>,
+    #[serde(default)]
+    pub effect: PolicyEffect,
+    #[serde(default)]
+    pub roles: Vec<String>,
+    #[serde(default)]
+    pub condition: Option<SemanticExpr>,
+    #[serde(default)]
+    pub provenance: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SemanticTypeForm {
+    #[default]
+    Scalar,
+    Struct,
+    Enum,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SemanticTypeField {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub type_name: String,
+    #[serde(default = "default_true")]
+    pub nullable: bool,
+}
+
+/// Reusable logical type declaration (not a physical database type).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SemanticTypeDef {
+    pub id: String,
+    #[serde(default)]
+    pub form: SemanticTypeForm,
+    #[serde(default)]
+    pub fields: Vec<SemanticTypeField>,
+    #[serde(default)]
+    pub variants: Vec<String>,
+    #[serde(default)]
+    pub provenance: Vec<String>,
+}
+
+/// Immutable compiled semantic catalog snapshot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SemanticCatalogSnapshot {
+    #[serde(default = "default_api_version")]
+    pub api_version: String,
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub snapshot_id: String,
+    #[serde(default)]
+    pub content_hash: String,
+    #[serde(default)]
+    pub entities: BTreeMap<String, EntityDef>,
+    #[serde(default)]
+    pub aggregates: BTreeMap<String, AggregateDef>,
+    #[serde(default)]
+    pub views: BTreeMap<String, ViewDef>,
+    #[serde(default)]
+    pub extensions: BTreeMap<String, ExtensionDef>,
+    #[serde(default)]
+    pub bindings: BTreeMap<String, BindingDef>,
+    #[serde(default)]
+    pub policies: BTreeMap<String, PolicyDef>,
+    #[serde(default)]
+    pub types: BTreeMap<String, SemanticTypeDef>,
+    /// Provenance sources per semantic declaration id.
+    #[serde(default)]
+    pub provenance: BTreeMap<String, Vec<String>>,
+}
+
+fn default_api_version() -> String {
+    SEMANTIC_API_VERSION.to_string()
+}
+
+impl Default for SemanticCatalogSnapshot {
+    fn default() -> Self {
+        Self {
+            api_version: default_api_version(),
+            scope: String::new(),
+            snapshot_id: String::new(),
+            content_hash: String::new(),
+            entities: BTreeMap::new(),
+            aggregates: BTreeMap::new(),
+            views: BTreeMap::new(),
+            extensions: BTreeMap::new(),
+            bindings: BTreeMap::new(),
+            policies: BTreeMap::new(),
+            types: BTreeMap::new(),
+            provenance: BTreeMap::new(),
+        }
+    }
+}
+
+/// The kind of semantic object resolved for a logical table name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SemanticObjectKind {
+    Entity,
+    View,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResolvedColumnKind {
+    Base,
+    Extension,
+    Derived,
+    View,
+}
+
+/// One resolved field column exposed to the query binder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedSemanticColumn {
+    pub field_id: String,
+    pub logical_name: String,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(default)]
+    pub physical_column: Option<String>,
+    pub kind: ResolvedColumnKind,
+    #[serde(default)]
+    pub writable: bool,
+    #[serde(default)]
+    pub sensitive: bool,
+    #[serde(default)]
+    pub extension_id: Option<String>,
+}
+
+impl ResolvedSemanticColumn {
+    pub fn matches_name(&self, name: &str) -> bool {
+        self.field_id.eq_ignore_ascii_case(name)
+            || self.logical_name.eq_ignore_ascii_case(name)
+            || self.aliases.iter().any(|a| a.eq_ignore_ascii_case(name))
+    }
+}
+
+/// Result of resolving a logical relation name through the semantic layer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedSemanticRelation {
+    pub snapshot_id: String,
+    pub object_id: String,
+    pub object_kind: SemanticObjectKind,
+    pub logical_name: String,
+    #[serde(default)]
+    pub binding_id: Option<String>,
+    pub physical_relation: TableName,
+    #[serde(default)]
+    pub columns: Vec<ResolvedSemanticColumn>,
+    #[serde(default)]
+    pub versioning: RecordVersioning,
+}
+
+impl ResolvedSemanticRelation {
+    pub fn column(&self, name: &str) -> Option<&ResolvedSemanticColumn> {
+        self.columns.iter().find(|col| col.matches_name(name))
+    }
+}
+
+fn bare_entity_id(reference: &str) -> &str {
+    reference
+        .strip_prefix("entity:")
+        .or_else(|| reference.strip_prefix("aggregate:"))
+        .unwrap_or(reference)
+}
+
+fn bare_view_id(reference: &str) -> &str {
+    reference.strip_prefix("view:").unwrap_or(reference)
+}
+
+fn bare_binding_id(reference: &str) -> &str {
+    reference.strip_prefix("binding:").unwrap_or(reference)
+}
+
+fn sql_name_matches(id: &str, query: &str) -> bool {
+    let id_lower = id.to_ascii_lowercase();
+    let normalized_id = id_lower.replace('.', "_");
+    let last = id_lower.rsplit('.').next().unwrap_or(&id_lower);
+    let query_lower = query.to_ascii_lowercase();
+    let query_unqualified = query_lower.rsplit('.').next().unwrap_or(&query_lower);
+    id_lower == query_lower
+        || normalized_id == query_unqualified
+        || last == query_unqualified
+}
+
+impl SemanticCatalogSnapshot {
+    pub fn entity(&self, reference: &str) -> Option<&EntityDef> {
+        self.entities.get(bare_entity_id(reference))
+    }
+
+    pub fn aggregate(&self, reference: &str) -> Option<&AggregateDef> {
+        self.aggregates
+            .get(reference.strip_prefix("aggregate:").unwrap_or(reference))
+    }
+
+    pub fn view(&self, reference: &str) -> Option<&ViewDef> {
+        self.views.get(bare_view_id(reference))
+    }
+
+    pub fn binding(&self, reference: &str) -> Option<&BindingDef> {
+        self.bindings.get(bare_binding_id(reference))
+    }
+
+    /// All fields exposed on an entity: its base fields plus fields from
+    /// extensions targeting that entity.
+    pub fn entity_fields(&self, entity_id: &str) -> Vec<(&SemanticFieldDef, ResolvedColumnKind)> {
+        let target = format!("entity:{}", bare_entity_id(entity_id));
+        let mut out = Vec::new();
+        if let Some(entity) = self.entity(&target) {
+            for field in &entity.fields {
+                out.push((field, ResolvedColumnKind::Base));
+            }
+        }
+        for extension in self.extensions.values() {
+            if extension.target == target {
+                for field in &extension.fields {
+                    if field.derived.is_some() {
+                        out.push((field, ResolvedColumnKind::Derived));
+                    } else {
+                        out.push((field, ResolvedColumnKind::Extension));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Find the effective binding for an entity in the requested dialect.
+    pub fn binding_for_entity(
+        &self,
+        entity_id: &str,
+        dialect: Dialect,
+    ) -> MetaResult<Option<&BindingDef>> {
+        let target = format!("entity:{}", bare_entity_id(entity_id));
+        let mut exact = Vec::new();
+        let mut wildcard = Vec::new();
+        for binding in self.bindings.values() {
+            if binding.target != target {
+                continue;
+            }
+            match binding.scope.dialect {
+                Some(scope_dialect) if scope_dialect == dialect => exact.push(binding),
+                None => wildcard.push(binding),
+                Some(_) => {}
+            }
+        }
+        let candidates = if !exact.is_empty() { exact } else { wildcard };
+        match candidates.as_slice() {
+            [] => Ok(None),
+            [one] => Ok(Some(*one)),
+            many => Err(MetaError::new(format!(
+                "ambiguous semantic bindings for {target} dialect {}: {}",
+                dialect.name(),
+                many.iter()
+                    .map(|binding| binding.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))),
+        }
+    }
+
+    fn resolve_entity_relation(
+        &self,
+        entity: &EntityDef,
+        dialect: Dialect,
+        object_id: String,
+        object_kind: SemanticObjectKind,
+        logical_name: String,
+        all_columns: bool,
+    ) -> MetaResult<Option<ResolvedSemanticRelation>> {
+        let Some(binding) = self.binding_for_entity(&entity.id, dialect)? else {
+            return Ok(None);
+        };
+        let mut columns = Vec::new();
+        let fields = self.entity_fields(&entity.id);
+        for (field, kind) in fields {
+            let binding_field = binding.fields.get(&field.id).or_else(|| {
+                binding
+                    .fields
+                    .iter()
+                    .find(|(name, _)| field.names().any(|n| n.eq_ignore_ascii_case(name)))
+                    .map(|(_, value)| value)
+            });
+            let physical_column = binding_field.and_then(|bf| bf.physical_column()).map(str::to_string);
+            let column_kind = if field.derived.is_some() {
+                ResolvedColumnKind::Derived
+            } else {
+                kind
+            };
+            if !all_columns
+                && column_kind != ResolvedColumnKind::Derived
+                && physical_column.is_none()
+                && binding_field.and_then(|bf| bf.expr.as_ref()).is_none()
+            {
+                // Missing value source: leave it out for view projection
+                // resolution; declarations should have failed validation earlier.
+                continue;
+            }
+            columns.push(ResolvedSemanticColumn {
+                field_id: field.id.clone(),
+                logical_name: field.exposed_name().to_string(),
+                aliases: field.aliases.clone(),
+                physical_column,
+                kind: column_kind,
+                writable: field.writable,
+                sensitive: field.sensitive,
+                extension_id: field.extension_id.clone(),
+            });
+        }
+        Ok(Some(ResolvedSemanticRelation {
+            snapshot_id: self.snapshot_id.clone(),
+            object_id,
+            object_kind,
+            logical_name,
+            binding_id: Some(binding.id.clone()),
+            physical_relation: binding.relation_table_name(),
+            columns,
+            versioning: entity.versioning,
+        }))
+    }
+
+    /// Resolve a table name used by SQL: physical relation resolution is the
+    /// caller's first step; this resolves semantic Entity/View names only.
+    ///
+    /// Matching is case-insensitive against the stable id, its last dotted
+    /// segment, and the id with `.` replaced by `_`.  Ambiguous matches fail.
+    pub fn resolve_relation(
+        &self,
+        name: &str,
+        dialect: Dialect,
+    ) -> MetaResult<Option<ResolvedSemanticRelation>> {
+        let query = name.trim();
+        if query.is_empty() {
+            return Ok(None);
+        }
+        let mut entity_matches: Vec<&EntityDef> = self
+            .entities
+            .values()
+            .filter(|entity| sql_name_matches(&entity.id, query))
+            .collect();
+        entity_matches.sort_by(|a, b| a.id.cmp(&b.id));
+        if entity_matches.len() > 1 {
+            return Err(MetaError::new(format!(
+                "ambiguous semantic entity name `{query}`: {}",
+                entity_matches
+                    .iter()
+                    .map(|entity| entity.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
+        if let Some(entity) = entity_matches.first() {
+            let resolution = self.resolve_entity_relation(
+                entity,
+                dialect,
+                entity.entity_ref(),
+                SemanticObjectKind::Entity,
+                entity.id.clone(),
+                true,
+            )?;
+            if resolution.is_some() {
+                return Ok(resolution);
+            }
+        }
+
+        let mut view_matches: Vec<&ViewDef> = self
+            .views
+            .values()
+            .filter(|view| sql_name_matches(&view.id, query))
+            .collect();
+        view_matches.sort_by(|a, b| a.id.cmp(&b.id));
+        if view_matches.len() > 1 {
+            return Err(MetaError::new(format!(
+                "ambiguous semantic view name `{query}`: {}",
+                view_matches
+                    .iter()
+                    .map(|view| view.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
+        if let Some(view) = view_matches.first() {
+            let target_entity = if let Some(entity) = self.entity(&view.target) {
+                entity
+            } else if let Some(aggregate) = self.aggregate(&view.target) {
+                let Some(entity) = self.entity(&aggregate.root) else {
+                    return Err(MetaError::new(format!(
+                        "view `{}` aggregate root `{}` does not resolve to an entity",
+                        view.id, aggregate.root
+                    )));
+                };
+                entity
+            } else {
+                return Err(MetaError::new(format!(
+                    "view `{}` target `{}` does not resolve to an entity or aggregate",
+                    view.id, view.target
+                )));
+            };
+            let resolution = self.resolve_entity_relation(
+                target_entity,
+                dialect,
+                view.view_ref(),
+                SemanticObjectKind::View,
+                view.id.clone(),
+                false,
+            )?;
+            return Ok(resolution.map(|mut resolved| {
+                // View aliases: apply view field aliases/expose names as
+                // additional logical names where they map to target columns.
+                for item in &view.select {
+                    if let Some(alias) = &item.alias {
+                        if let Some(column) = resolved.columns.iter_mut().find(|col| {
+                            col.matches_name(item.path.rsplit('#').next().unwrap_or(&item.path))
+                                || col.field_id.eq_ignore_ascii_case(&item.path)
+                        }) {
+                            if !column.aliases.iter().any(|a| a == alias) {
+                                column.aliases.push(alias.clone());
+                            }
+                        }
+                    }
+                }
+                for extension in self.extensions.values() {
+                    if extension.target != view.view_ref() {
+                        continue;
+                    }
+                    for expose in &extension.expose {
+                        if let Some(alias) = &expose.alias {
+                            if let Some(column) = resolved.columns.iter_mut().find(|col| {
+                                expose.field.ends_with(&format!("#{}", col.field_id))
+                            }) {
+                                if !column.aliases.iter().any(|a| a == alias) {
+                                    column.aliases.push(alias.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+                resolved
+            }));
+        }
+        Ok(None)
+    }
+}
+
+/// Extra semantic metadata provider.  Storage is not assumed to be the
+/// connected database: an in-memory compiled snapshot, a sidecar database or
+/// a remote catalog can all implement this trait.  Parsing/lowering consults
+/// it only after the physical [`crate::meta::MetaProvider`] lookup misses.
+pub trait SemanticProvider: Send + Sync {
+    /// Semantic catalog epoch (changes invalidate caches).
+    fn epoch(&self) -> u64 {
+        0
+    }
+
+    fn active_snapshot(&self) -> MetaResult<Option<Arc<SemanticCatalogSnapshot>>>;
+
+    fn snapshot(&self, snapshot_id: &str) -> MetaResult<Option<Arc<SemanticCatalogSnapshot>>> {
+        Ok(self
+            .active_snapshot()?
+            .filter(|snapshot| snapshot.snapshot_id == snapshot_id))
+    }
+
+    fn resolve_relation(
+        &self,
+        name: &str,
+        dialect: Dialect,
+    ) -> MetaResult<Option<ResolvedSemanticRelation>> {
+        match self.active_snapshot()? {
+            Some(snapshot) => snapshot.resolve_relation(name, dialect),
+            None => Ok(None),
+        }
+    }
+
+    /// Extension field names owned by semantic entities can be resolved for
+    /// diagnostics/introspection without exposing storage details.
+    fn semantic_names(&self) -> MetaResult<BTreeSet<String>> {
+        let mut names = BTreeSet::new();
+        if let Some(snapshot) = self.active_snapshot()? {
+            for entity in snapshot.entities.values() {
+                names.insert(entity.id.clone());
+            }
+            for view in snapshot.views.values() {
+                names.insert(view.id.clone());
+            }
+        }
+        Ok(names)
+    }
+}
+
+/// Helper to validate that a reference string has the expected typed prefix
+/// and return its bare id.
+pub fn semantic_ref_id<'a>(reference: &'a str, kind: &str) -> Option<&'a str> {
+    reference
+        .strip_prefix(kind)
+        .and_then(|rest| rest.strip_prefix(':'))
+        .filter(|rest| !rest.is_empty())
+}

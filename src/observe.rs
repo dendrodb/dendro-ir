@@ -574,12 +574,18 @@ impl ObservabilityProvider for InMemoryObservability {
 }
 
 /// Context handed to lowering/rewrite passes: catalog facts plus optional
-/// runtime observability. Semantic rewrites only use `meta`; cost/adaptive
-/// rewrites consult `observability` through this same context.
+/// runtime observability and an optional semantic provider.
+///
+/// Physical metadata is always resolved first through `meta`.  When a table
+/// name is not a physical relation and `semantic` is present, lowering may
+/// resolve it as a semantic entity/view and expand its physical binding.
+/// The semantic provider is intentionally separate from [`MetaProvider`]
+/// because semantic metadata can live outside the connected database.
 #[derive(Clone, Copy)]
 pub struct RewriteContext<'a> {
     pub meta: &'a dyn MetaProvider,
     pub observability: Option<&'a dyn ObservabilityProvider>,
+    pub semantic: Option<&'a dyn crate::semantic::SemanticProvider>,
 }
 
 impl<'a> RewriteContext<'a> {
@@ -587,6 +593,7 @@ impl<'a> RewriteContext<'a> {
         Self {
             meta,
             observability: None,
+            semantic: None,
         }
     }
 
@@ -597,7 +604,39 @@ impl<'a> RewriteContext<'a> {
         Self {
             meta,
             observability: Some(observability),
+            semantic: None,
         }
+    }
+
+    pub fn with_semantic(
+        meta: &'a dyn MetaProvider,
+        semantic: &'a dyn crate::semantic::SemanticProvider,
+    ) -> Self {
+        Self {
+            meta,
+            observability: None,
+            semantic: Some(semantic),
+        }
+    }
+
+    pub fn with_observability_and_semantic(
+        meta: &'a dyn MetaProvider,
+        observability: &'a dyn ObservabilityProvider,
+        semantic: &'a dyn crate::semantic::SemanticProvider,
+    ) -> Self {
+        Self {
+            meta,
+            observability: Some(observability),
+            semantic: Some(semantic),
+        }
+    }
+
+    pub fn with_semantic_provider(
+        mut self,
+        semantic: &'a dyn crate::semantic::SemanticProvider,
+    ) -> Self {
+        self.semantic = Some(semantic);
+        self
     }
 
     pub fn capabilities(&self) -> ObservabilityCapabilities {
