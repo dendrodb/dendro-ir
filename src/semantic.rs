@@ -662,6 +662,157 @@ pub fn resolve_rls_lane(
     }
 }
 
+/// Explicit attestation that database-native row-level security is enabled,
+/// forced and enforcing the named semantic policies on a concrete dialect.
+///
+/// Attestation is supplied by the runtime/deployment along with
+/// [`crate::observe::RewriteContext`] (or an execution adapter).  It is never
+/// inferred from policy declarations: policy ids must be named explicitly and
+/// non-empty, and an optional relation allow-list scopes the claim to exact
+/// physical relations (`schema.table` or `table`, case-insensitive).  An empty
+/// relation set means every physical relation resolved for those attested
+/// policy ids in the attested dialect.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeRlsAttestation {
+    pub dialect: Dialect,
+    #[serde(default)]
+    pub policies: BTreeSet<String>,
+    #[serde(default)]
+    pub relations: BTreeSet<String>,
+    #[serde(default)]
+    pub provenance: Vec<String>,
+}
+
+impl NativeRlsAttestation {
+    pub fn new<P, S>(dialect: Dialect, policies: P) -> Self
+    where
+        P: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        Self {
+            dialect,
+            policies: policies.into_iter().map(Into::into).collect(),
+            relations: BTreeSet::new(),
+            provenance: Vec::new(),
+        }
+    }
+
+    pub fn with_relation(mut self, relation: impl Into<String>) -> Self {
+        self.relations.insert(relation.into());
+        self
+    }
+
+    pub fn with_relations<I, S>(mut self, relations: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.relations.extend(relations.into_iter().map(Into::into));
+        self
+    }
+
+    pub fn with_provenance<I, S>(mut self, provenance: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.provenance.extend(provenance.into_iter().map(Into::into));
+        self
+    }
+
+    /// Validate that the attestation is non-empty and has well-formed scope.
+    pub fn validate(&self) -> MetaResult<()> {
+        if self.policies.is_empty() {
+            return Err(MetaError::new(
+                "native RLS attestation must name at least one policy id",
+            ));
+        }
+        if self.policies.iter().any(|policy| policy.trim().is_empty()) {
+            return Err(MetaError::new(
+                "native RLS attestation policy ids must be non-empty",
+            ));
+        }
+        if self.relations.iter().any(|relation| relation.trim().is_empty()) {
+            return Err(MetaError::new(
+                "native RLS attestation relations must be non-empty",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn attests_policy(&self, policy_id: &str) -> bool {
+        !self.policies.is_empty() && self.policies.iter().any(|candidate| candidate == policy_id)
+    }
+
+    pub fn attests_relation(&self, physical_relation: &str) -> bool {
+        self.relations.is_empty()
+            || self.relations.iter().any(|candidate| {
+                candidate
+                    .trim()
+                    .eq_ignore_ascii_case(physical_relation.trim())
+            })
+    }
+
+    pub fn covers(&self, policy_id: &str, physical_relation: &str) -> bool {
+        self.attests_policy(policy_id) && self.attests_relation(physical_relation)
+    }
+}
+
+/// Resolve the effective lane for one semantic policy against the output
+/// dialect and an explicit native RLS attestation.
+///
+/// - policies without `lane` (or `semantic_filter`) resolve to the portable
+///   semantic filter lane for every dialect;
+/// - `native_rls` first requires a dialect with native row-security
+///   capability (non-PG dialects fail closed as unsupported), then explicit
+///   attestation whose dialect matches and whose policy/relation scope covers
+///   this policy and physical relation.
+pub fn resolve_policy_rls_lane(
+    dialect: Dialect,
+    policy: &PolicyDef,
+    physical_relation: &str,
+    attestation: Option<&NativeRlsAttestation>,
+) -> MetaResult<RlsLane> {
+    match policy.lane {
+        None | Some(RlsLane::SemanticFilter) => {
+            resolve_rls_lane(dialect, Some(RlsLane::SemanticFilter), false)
+        }
+        Some(RlsLane::NativeRls) => {
+            // Capability is checked before attestation so non-PG dialects
+            // always fail closed as unsupported, even without attestation.
+            resolve_rls_lane(dialect, Some(RlsLane::NativeRls), true)?;
+            let attestation = attestation.ok_or_else(|| {
+                MetaError::new(format!(
+                    "semantic policy `{}` requests native_rls lane; explicit database-native RLS attestation is required",
+                    policy.id
+                ))
+            })?;
+            attestation.validate()?;
+            if attestation.dialect != dialect {
+                return Err(MetaError::new(format!(
+                    "native RLS attestation dialect `{}` does not match output dialect `{}` for policy `{}`",
+                    attestation.dialect.name(),
+                    dialect.name(),
+                    policy.id
+                )));
+            }
+            if !attestation.attests_policy(&policy.id) {
+                return Err(MetaError::new(format!(
+                    "semantic policy `{}` is not covered by native RLS attestation",
+                    policy.id
+                )));
+            }
+            if !attestation.attests_relation(physical_relation) {
+                return Err(MetaError::new(format!(
+                    "physical relation `{physical_relation}` for policy `{}` is not covered by native RLS attestation",
+                    policy.id
+                )));
+            }
+            Ok(RlsLane::NativeRls)
+        }
+    }
+}
+
 /// One applied field mask recorded for runtime/emission provenance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FieldMaskApplication {

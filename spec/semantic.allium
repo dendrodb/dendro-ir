@@ -198,6 +198,23 @@ entity RlsLaneCapability {
     default_lane: RlsLane
 }
 
+entity NativeRlsAttestation {
+    dialect: String
+    policies: List<String>
+    relations: List<String>
+    provenance: List<String>
+}
+
+entity RlsLaneResolution {
+    dialect: String
+    policy_id: String
+    physical_relation: String
+    requested_lane: RlsLane?
+    attested: Boolean
+    resolved_lane: RlsLane
+    fail_closed: Boolean
+}
+
 entity PolicyDef {
     id: String
     resource: String
@@ -240,6 +257,8 @@ entity SemanticCatalogSnapshot {
     mask_defs: List<FieldMaskDef>
     mask_applications: List<FieldMaskApplication>
     rls_capabilities: List<RlsLaneCapability>
+    native_rls_attestations: List<NativeRlsAttestation>
+    rls_lane_resolutions: List<RlsLaneResolution>
     types: List<SemanticTypeDef>
     provenance: List<String>
 }
@@ -532,6 +551,30 @@ rule RlsCapabilityMatrixIsExplicit {
     ensures: capability.dialect != "" and
         (capability.default_lane = semantic_filter or
          capability.default_lane = native_rls)
+}
+
+rule NativeRlsAttestationIsExplicit {
+    when: attestation: NativeRlsAttestation.created
+    ensures: attestation.dialect != "" and attestation.policies.count >= 1 and
+        attestation.relations.count >= 0 and attestation.provenance.count >= 0
+}
+
+rule NativeRlsResolutionRequiresAttestation {
+    when: resolution: RlsLaneResolution.created
+    ensures: resolution.resolved_lane != native_rls or resolution.attested = true
+}
+
+rule NativeRlsResolutionNeedsPolicyAndRelation {
+    when: resolution: RlsLaneResolution.created
+    ensures: resolution.dialect != "" and resolution.policy_id != "" and
+        resolution.physical_relation != "" and
+        (resolution.resolved_lane = semantic_filter or
+         resolution.resolved_lane = native_rls)
+}
+
+rule SemanticFilterLaneNeverFailsClosed {
+    when: resolution: RlsLaneResolution.created
+    ensures: resolution.resolved_lane = native_rls or resolution.fail_closed = false
 }
 
 rule DmlDecisionHasTargetAndKind {

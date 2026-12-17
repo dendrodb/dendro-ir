@@ -592,6 +592,10 @@ pub struct RewriteContext<'a> {
     pub semantic: Option<&'a dyn crate::semantic::SemanticProvider>,
     /// Optional runtime caller roles for semantic policy field/row decisions.
     pub access: Option<&'a crate::semantic::SemanticAccessContext>,
+    /// Explicit database-native RLS attestation supplied by the runtime /
+    /// deployment.  Required for semantic policies using the `native_rls`
+    /// lane; never inferred from policy declarations.
+    pub native_rls_attestation: Option<&'a crate::semantic::NativeRlsAttestation>,
     /// Relative drift threshold used when evaluating relation statistics
     /// freshness for cost-aware rewrites.
     pub stats_staleness_threshold: f64,
@@ -604,6 +608,7 @@ impl<'a> RewriteContext<'a> {
             observability: None,
             semantic: None,
             access: None,
+            native_rls_attestation: None,
             stats_staleness_threshold: DEFAULT_STATS_STALENESS_THRESHOLD,
         }
     }
@@ -617,6 +622,7 @@ impl<'a> RewriteContext<'a> {
             observability: Some(observability),
             semantic: None,
             access: None,
+            native_rls_attestation: None,
             stats_staleness_threshold: DEFAULT_STATS_STALENESS_THRESHOLD,
         }
     }
@@ -630,6 +636,7 @@ impl<'a> RewriteContext<'a> {
             observability: None,
             semantic: Some(semantic),
             access: None,
+            native_rls_attestation: None,
             stats_staleness_threshold: DEFAULT_STATS_STALENESS_THRESHOLD,
         }
     }
@@ -644,6 +651,7 @@ impl<'a> RewriteContext<'a> {
             observability: Some(observability),
             semantic: Some(semantic),
             access: None,
+            native_rls_attestation: None,
             stats_staleness_threshold: DEFAULT_STATS_STALENESS_THRESHOLD,
         }
     }
@@ -661,6 +669,17 @@ impl<'a> RewriteContext<'a> {
         access: &'a crate::semantic::SemanticAccessContext,
     ) -> Self {
         self.access = Some(access);
+        self
+    }
+
+    /// Supply an explicit database-native RLS attestation for this lowering
+    /// context.  Only policies named by the attestation and covered by its
+    /// dialect/relation scope may use the `native_rls` lane.
+    pub fn with_native_rls_attestation(
+        mut self,
+        attestation: &'a crate::semantic::NativeRlsAttestation,
+    ) -> Self {
+        self.native_rls_attestation = Some(attestation);
         self
     }
 

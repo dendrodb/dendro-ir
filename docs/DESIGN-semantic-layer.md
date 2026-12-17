@@ -820,6 +820,18 @@ members:
   `resolve_rls_lane(dialect, requested, native_attested)` 解析，native 车道必须显式
   `native_attested=true` 且方言支持，否则 fail-closed 回退/报错，不静默假装已由数据库
   执行。
+- 原生 RLS attestation 契约：`NativeRlsAttestation { dialect, policies, relations?,
+  provenance? }` 由运行时/部署显式提供，绝不由 Policy 声明自动推断（`policies` 必须
+  非空并逐项命名被 attest 的 policy id；可选 `relations` 白名单大小写不敏感精确匹配
+  物理关系，空集合表示该方言下命名 policy 覆盖其解析到的全部物理关系）。
+  `resolve_policy_rls_lane(dialect, policy, physical_relation, attestation)` 校验：
+  非 PG 方言的 `native_rls` 请求先以 unsupported fail-closed（无论是否提供 attestation）；
+  PG 必须提供 attestation，其 dialect 必须等于输出 dialect，且 policy id 与物理关系
+  必须被覆盖；语义过滤车道不受 attestation 影响。`RewriteContext` 新增
+  `native_rls_attestation: Option<&NativeRlsAttestation>` 与
+  `with_native_rls_attestation` builder；parser lowering 对已 attest 的 PG 原生化策略
+  跳过语义 `std.filter` 合成并在 scan/DML 节点记录 `pg.rls.*` provenance（原生 RLS
+  由数据库执行），其余情况 fail-closed。
 
 ## 8. Policy 与字段/行权限
 
@@ -979,8 +991,9 @@ scope active/epoch 指针、写前 journal + 原子 rename 提交点与崩溃恢
 - 表达式集合扩展：join 后多列 collection 展开/交叉集合、复合类型多列/嵌套成员物理
   展开、复杂 JSON key 路径、扩展表 join 的多跳/聚合关系计划（当前已支持单层
   base↔joined 扩展表 left/inner join）；
-- 写入/DML policy 执行、字段脱敏/掩码与数据库原生 RLS 的完整 lowering 矩阵（当前
-  SELECT read path 字段级拒绝/敏感字段 allow 与行条件 `std.filter` 下推已实现）；
+- 写入/DML policy 执行、字段脱敏/掩码与原生 RLS attestation 门禁/lowering 已实现
+  （SELECT/DML read/write row policy、PG attested native_rls 下推、其余方言
+  fail-closed）；RLS policy 审计矩阵仍属后续；
 - breaking-change 的显式 upcast/migration 执行器（`build_migration_plan` 计划生成与
   诊断已实现，不执行 DDL/DML）；
 - 数据库元数据表适配层（由应用通过 `SqlMetaStore + SemanticSqlExecutor` 对接具体

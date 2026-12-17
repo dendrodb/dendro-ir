@@ -1012,3 +1012,109 @@ fn field_mask_and_rls_lane_matrix_contract() {
     );
     assert!(resolve_rls_lane(Dialect::Pg, Some(RlsLane::NativeRls), false).is_err());
 }
+
+
+#[test]
+fn native_rls_attestation_scopes_policy_relation_and_dialect() {
+    let mut policy = PolicyDef {
+        id: "row.tenant".into(),
+        resource: "entity:sales.order".into(),
+        fields: Vec::new(),
+        actions: vec!["read".into(), "write".into()],
+        effect: PolicyEffect::Allow,
+        roles: vec!["clerk".into()],
+        condition: Some(SemanticExpr(serde_json::json!({
+            "op": "eq",
+            "args": [
+                { "op": "field", "ref": "entity:sales.order#tenant_id" },
+                { "op": "literal", "value": 42 }
+            ]
+        }))),
+        mask: None,
+        lane: Some(RlsLane::NativeRls),
+        extension_id: None,
+        provenance: Vec::new(),
+    };
+
+    // No attestation: explicit PG native lane fails closed.
+    let err = resolve_policy_rls_lane(Dialect::Pg, &policy, "public.orders", None)
+        .expect_err("missing attestation");
+    assert!(err.message.contains("explicit database-native RLS attestation"), "{}", err.message);
+
+    // Attestation scope defaults to all relations for attested policies, but
+    // still requires explicit non-empty policy ids.
+    let broad = NativeRlsAttestation::new(Dialect::Pg, ["row.tenant"]);
+    assert!(broad.validate().is_ok());
+    assert!(broad.attests_policy("row.tenant"));
+    assert!(broad.attests_relation("any.relation"));
+    assert!(!broad.covers("row.other", "orders"));
+    assert_eq!(
+        resolve_policy_rls_lane(Dialect::Pg, &policy, "public.orders", Some(&broad)).unwrap(),
+        RlsLane::NativeRls
+    );
+
+    // Relation-scoped attestation matches case-insensitively and rejects
+    // uncovered physical relations.
+    let scoped = NativeRlsAttestation::new(Dialect::Pg, ["row.tenant"])
+        .with_relation("public.orders")
+        .with_provenance(["deployment:pg-native-rls"]);
+    assert!(scoped.covers("row.tenant", "PUBLIC.ORDERS"));
+    assert_eq!(
+        resolve_policy_rls_lane(Dialect::Pg, &policy, "public.orders", Some(&scoped)).unwrap(),
+        RlsLane::NativeRls
+    );
+    let err = resolve_policy_rls_lane(Dialect::Pg, &policy, "public.other", Some(&scoped))
+        .expect_err("uncovered relation");
+    assert!(err.message.contains("not covered by native RLS attestation"), "{}", err.message);
+
+    // Policy coverage is explicit: another policy id is not attested.
+    let other_policy = NativeRlsAttestation::new(Dialect::Pg, ["row.other"]);
+    let err = resolve_policy_rls_lane(Dialect::Pg, &policy, "public.orders", Some(&other_policy))
+        .expect_err("uncovered policy");
+    assert!(err.message.contains("not covered by native RLS attestation"), "{}", err.message);
+
+    // Wrong attestation dialect and empty attestation fail closed.
+    let wrong_dialect = NativeRlsAttestation::new(Dialect::Mysql, ["row.tenant"]);
+    let err = resolve_policy_rls_lane(
+        Dialect::Pg,
+        &policy,
+        "public.orders",
+        Some(&wrong_dialect),
+    )
+    .expect_err("dialect mismatch");
+    assert!(err.message.contains("does not match output dialect"), "{}", err.message);
+    let empty = NativeRlsAttestation::new(Dialect::Pg, Vec::<String>::new());
+    assert!(empty.validate().is_err());
+    let err = resolve_policy_rls_lane(Dialect::Pg, &policy, "public.orders", Some(&empty))
+        .expect_err("empty attestation");
+    assert!(err.message.contains("at least one policy id"), "{}", err.message);
+
+    // Non-PG dialects fail closed as unsupported even with a matching attestation.
+    for dialect in [Dialect::Mysql, Dialect::Sqlite, Dialect::Duckdb] {
+        let attestation = NativeRlsAttestation::new(dialect, ["row.tenant"]);
+        let err = resolve_policy_rls_lane(dialect, &policy, "orders", Some(&attestation))
+            .expect_err("non-PG native lane unsupported");
+        assert!(err.message.contains("unsupported for dialect"), "{}", err.message);
+        let err = resolve_policy_rls_lane(dialect, &policy, "orders", None)
+            .expect_err("non-PG native lane unsupported without attestation");
+        assert!(err.message.contains("unsupported for dialect"), "{}", err.message);
+    }
+
+    // Semantic filter lane remains available regardless of attestation.
+    policy.lane = None;
+    policy.id = "row.semantic".into();
+    assert_eq!(
+        resolve_policy_rls_lane(Dialect::Pg, &policy, "public.orders", None).unwrap(),
+        RlsLane::SemanticFilter
+    );
+    assert_eq!(
+        resolve_policy_rls_lane(Dialect::Pg, &policy, "public.orders", Some(&broad)).unwrap(),
+        RlsLane::SemanticFilter
+    );
+    for dialect in [Dialect::Mysql, Dialect::Sqlite, Dialect::Duckdb] {
+        assert_eq!(
+            resolve_policy_rls_lane(dialect, &policy, "orders", None).unwrap(),
+            RlsLane::SemanticFilter
+        );
+    }
+}
