@@ -826,8 +826,11 @@ SemanticCatalogSnapshot（immutable, content-addressed, provenance）
 default/derived 字段、新增实体/视图/deny 策略等为 compatible。
 `SqlMetaStore::sync_snapshot(..., activate=true)` 在激活不同快照前执行比较，存在
 breaking 时返回 `semantic_compat` 拒绝激活（候选快照仍可 `activate=false` 发布）；
-`dendro-semantic diff` CLI 提供离线门禁诊断。breaking change 的迁移/upcast 计划
-生成与执行器仍为后续工作。
+`dendro-semantic diff` CLI 提供离线门禁诊断。`dendro-semantic` 的
+`SemanticStorageAdapter` 另提供无需数据库驱动的参考存储：内容寻址不可变快照、每
+scope active/epoch 指针、写前 journal + 原子 rename 提交点与崩溃恢复、append-only
+审计；读取时重算内容 hash 防止篡改，同一声明目录在不同 scope 生成独立快照且激活
+隔离。breaking change 的迁移/upcast 计划生成与执行器仍为后续工作。
 
 ### 10.2 必须由实现/后续 Allium spec 强制的不变量
 
@@ -894,7 +897,10 @@ breaking 时返回 `semantic_compat` 拒绝激活（候选快照仍可 `activate
   SELECT read path 字段级拒绝/敏感字段 allow 与行条件 `std.filter` 下推已实现）；
 - breaking-change 的显式 upcast/migration 执行器（`build_migration_plan` 计划生成与
   诊断已实现，不执行 DDL/DML）；
-- `dendro-cli` 统一 DB 适配层（事务性 `sync`、diff、多 scope/tenant）与审计；
+- 数据库元数据表适配层（由应用通过 `SqlMetaStore + SemanticSqlExecutor` 对接具体
+  连接/事务）；无 driver 的参考存储、多 scope/tenant active 管理与审计及共享
+  `dendro-semantic`/`dendro-cli` 命令已由 `dendro-semantic` 的
+  `SemanticStorageAdapter` 实现；
 - 语义 View/字段的独立显式物化/导出投影与数据迁移工具；
 - OQL/BO API 展开、draft、状态机、事务/级联删除策略（由 Aggregate 运行时规范另行定义）。
 
