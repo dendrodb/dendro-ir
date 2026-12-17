@@ -987,6 +987,386 @@ impl Default for RelationKind {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Dialect-owned metric attributes (MLIR-style core + dialect extension)
+// ---------------------------------------------------------------------------
+//
+// Core fields above are normalized across PG/MySQL/SQLite/DuckDB whenever
+// their semantics align.  Anything that is dialect-owned (storage options,
+// raw catalog codes, engine/index implementation details, stat1/histogram
+// shapes, ...) lives in these typed dialect extensions instead of being
+// forced into core fields or parsed out of free-form strings.  `Other` keeps
+// an open namespace escape hatch; `options`/`extra` on the core structs stay
+// as overflow for unknown future attributes only.
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PgSchemaAttrs {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MysqlSchemaAttrs {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SqliteSchemaAttrs {
+    #[serde(default)]
+    pub file: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DuckdbSchemaAttrs {
+    #[serde(default)]
+    pub sql: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "dialect", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum SchemaDialectAttrs {
+    Pg(PgSchemaAttrs),
+    Mysql(MysqlSchemaAttrs),
+    Sqlite(SqliteSchemaAttrs),
+    Duckdb(DuckdbSchemaAttrs),
+    Other {
+        namespace: String,
+        attrs: BTreeMap<String, String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PgRelationAttrs {
+    #[serde(default)]
+    pub reloptions: Option<String>,
+    #[serde(default)]
+    pub replica_identity: Option<String>,
+    #[serde(default)]
+    pub is_partition: Option<bool>,
+    #[serde(default)]
+    pub row_security_enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MysqlRelationAttrs {
+    #[serde(default)]
+    pub engine: Option<String>,
+    #[serde(default)]
+    pub row_format: Option<String>,
+    #[serde(default)]
+    pub auto_increment: Option<u64>,
+    #[serde(default)]
+    pub version: Option<u64>,
+    #[serde(default)]
+    pub checksum: Option<u64>,
+    #[serde(default)]
+    pub create_options: Option<String>,
+    #[serde(default)]
+    pub table_collation: Option<String>,
+    #[serde(default)]
+    pub data_free: Option<u64>,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SqliteRelationAttrs {
+    #[serde(default)]
+    pub sql: Option<String>,
+    #[serde(default)]
+    pub without_rowid: Option<bool>,
+    #[serde(default)]
+    pub strict: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DuckdbRelationAttrs {
+    #[serde(default)]
+    pub sql: Option<String>,
+    #[serde(default)]
+    pub internal: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "dialect", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum RelationDialectAttrs {
+    Pg(PgRelationAttrs),
+    Mysql(MysqlRelationAttrs),
+    Sqlite(SqliteRelationAttrs),
+    Duckdb(DuckdbRelationAttrs),
+    Other {
+        namespace: String,
+        attrs: BTreeMap<String, String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PgColumnAttrs {
+    #[serde(default)]
+    pub attgenerated_code: Option<String>,
+    #[serde(default)]
+    pub attidentity_code: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MysqlColumnAttrs {
+    #[serde(default)]
+    pub data_type: Option<String>,
+    #[serde(default)]
+    pub column_key: Option<String>,
+    #[serde(default)]
+    pub extra: Option<String>,
+    #[serde(default)]
+    pub numeric_precision: Option<u64>,
+    #[serde(default)]
+    pub numeric_scale: Option<i64>,
+    #[serde(default)]
+    pub character_max_length: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SqliteColumnAttrs {
+    #[serde(default)]
+    pub hidden_code: Option<i64>,
+    #[serde(default)]
+    pub pk_position: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DuckdbColumnAttrs {
+    #[serde(default)]
+    pub internal: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "dialect", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ColumnDialectAttrs {
+    Pg(PgColumnAttrs),
+    Mysql(MysqlColumnAttrs),
+    Sqlite(SqliteColumnAttrs),
+    Duckdb(DuckdbColumnAttrs),
+    Other {
+        namespace: String,
+        attrs: BTreeMap<String, String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PgIndexAttrs {
+    #[serde(default)]
+    pub key_count: Option<u32>,
+    #[serde(default)]
+    pub is_clustered: Option<bool>,
+    #[serde(default)]
+    pub is_replident: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MysqlIndexAttrs {
+    #[serde(default)]
+    pub is_visible: Option<bool>,
+    #[serde(default)]
+    pub cardinality: Option<u64>,
+    #[serde(default)]
+    pub nullable: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SqliteIndexAttrs {
+    #[serde(default)]
+    pub seq: Option<u64>,
+    #[serde(default)]
+    pub partial: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DuckdbIndexAttrs {
+    #[serde(default)]
+    pub database_oid: Option<u64>,
+    #[serde(default)]
+    pub schema_oid: Option<u64>,
+    #[serde(default)]
+    pub table_oid: Option<u64>,
+    #[serde(default)]
+    pub index_oid: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "dialect", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum IndexDialectAttrs {
+    Pg(PgIndexAttrs),
+    Mysql(MysqlIndexAttrs),
+    Sqlite(SqliteIndexAttrs),
+    Duckdb(DuckdbIndexAttrs),
+    Other {
+        namespace: String,
+        attrs: BTreeMap<String, String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PgConstraintAttrs {
+    #[serde(default)]
+    pub definition: Option<String>,
+    #[serde(default)]
+    pub match_type: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MysqlConstraintAttrs {
+    #[serde(default)]
+    pub enforced_raw: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SqliteConstraintAttrs {
+    #[serde(default)]
+    pub pragma_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DuckdbConstraintAttrs {
+    #[serde(default)]
+    pub constraint_index: Option<u64>,
+    #[serde(default)]
+    pub constraint_text: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "dialect", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ConstraintDialectAttrs {
+    Pg(PgConstraintAttrs),
+    Mysql(MysqlConstraintAttrs),
+    Sqlite(SqliteConstraintAttrs),
+    Duckdb(DuckdbConstraintAttrs),
+    Other {
+        namespace: String,
+        attrs: BTreeMap<String, String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PgTriggerAttrs {
+    #[serde(default)]
+    pub enabled_code: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MysqlTriggerAttrs {
+    #[serde(default)]
+    pub orientation: Option<String>,
+    #[serde(default)]
+    pub action_order: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SqliteTriggerAttrs {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DuckdbTriggerAttrs {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "dialect", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum TriggerDialectAttrs {
+    Pg(PgTriggerAttrs),
+    Mysql(MysqlTriggerAttrs),
+    Sqlite(SqliteTriggerAttrs),
+    Duckdb(DuckdbTriggerAttrs),
+    Other {
+        namespace: String,
+        attrs: BTreeMap<String, String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PgRelationStatsAttrs {
+    #[serde(default)]
+    pub last_autoanalyze: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MysqlRelationStatsAttrs {
+    #[serde(default)]
+    pub data_length: Option<u64>,
+    #[serde(default)]
+    pub index_length: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SqliteStat1Entry {
+    #[serde(default)]
+    pub index: Option<String>,
+    #[serde(default)]
+    pub stat: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SqliteRelationStatsAttrs {
+    #[serde(default)]
+    pub sqlite_stat1: Vec<SqliteStat1Entry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DuckdbRelationStatsAttrs {
+    #[serde(default)]
+    pub estimated_size: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "dialect", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum RelationStatisticsDialectAttrs {
+    Pg(PgRelationStatsAttrs),
+    Mysql(MysqlRelationStatsAttrs),
+    Sqlite(SqliteRelationStatsAttrs),
+    Duckdb(DuckdbRelationStatsAttrs),
+    Other {
+        namespace: String,
+        attrs: BTreeMap<String, String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PgColumnStatsAttrs {
+    #[serde(default)]
+    pub n_distinct_raw: Option<String>,
+    #[serde(default)]
+    pub most_common_vals: Vec<String>,
+    #[serde(default)]
+    pub most_common_freqs: Vec<String>,
+    #[serde(default)]
+    pub histogram_bounds: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MysqlColumnStatsAttrs {
+    #[serde(default)]
+    pub histogram_json: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SqliteColumnStatsAttrs {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DuckdbColumnStatsAttrs {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "dialect", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ColumnStatisticsDialectAttrs {
+    Pg(PgColumnStatsAttrs),
+    Mysql(MysqlColumnStatsAttrs),
+    Sqlite(SqliteColumnStatsAttrs),
+    Duckdb(DuckdbColumnStatsAttrs),
+    Other {
+        namespace: String,
+        attrs: BTreeMap<String, String>,
+    },
+}
+
 /// Database schema metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SchemaMeta {
@@ -1003,6 +1383,10 @@ pub struct SchemaMeta {
     pub comment: Option<String>,
     #[serde(default)]
     pub is_system: bool,
+    #[serde(default)]
+    pub dialect: Option<SchemaDialectAttrs>,
+    /// Open overflow for unknown dialect attributes (known ones live in
+    /// `dialect`).
     #[serde(default)]
     pub options: BTreeMap<String, String>,
 }
@@ -1032,6 +1416,9 @@ pub struct RelationMeta {
     pub tablespace: Option<String>,
     #[serde(default)]
     pub persistence: Option<String>,
+    #[serde(default)]
+    pub dialect: Option<RelationDialectAttrs>,
+    /// Open overflow for unknown dialect attributes.
     #[serde(default)]
     pub options: BTreeMap<String, String>,
 }
@@ -1089,6 +1476,9 @@ pub struct ColumnMetadata {
     pub hidden: bool,
     #[serde(default)]
     pub primary_key: bool,
+    #[serde(default)]
+    pub dialect: Option<ColumnDialectAttrs>,
+    /// Open overflow for unknown dialect attributes.
     #[serde(default)]
     pub extra: BTreeMap<String, String>,
 }
@@ -1166,6 +1556,9 @@ pub struct IndexMetadata {
     pub origin: Option<String>,
     #[serde(default)]
     pub definition: Option<String>,
+    #[serde(default)]
+    pub dialect: Option<IndexDialectAttrs>,
+    /// Open overflow for unknown dialect attributes.
     #[serde(default)]
     pub options: BTreeMap<String, String>,
 }
@@ -1251,6 +1644,9 @@ pub struct ConstraintMetadata {
     #[serde(default)]
     pub comment: Option<String>,
     #[serde(default)]
+    pub dialect: Option<ConstraintDialectAttrs>,
+    /// Open overflow for unknown dialect attributes.
+    #[serde(default)]
     pub options: BTreeMap<String, String>,
 }
 
@@ -1268,6 +1664,9 @@ pub struct TriggerMetadata {
     pub enabled: Option<bool>,
     #[serde(default)]
     pub comment: Option<String>,
+    #[serde(default)]
+    pub dialect: Option<TriggerDialectAttrs>,
+    /// Open overflow for unknown dialect attributes.
     #[serde(default)]
     pub options: BTreeMap<String, String>,
 }
@@ -1292,6 +1691,9 @@ pub struct ColumnStatistics {
     #[serde(default)]
     pub correlation: Option<f64>,
     #[serde(default)]
+    pub dialect: Option<ColumnStatisticsDialectAttrs>,
+    /// Open overflow for unknown dialect attributes.
+    #[serde(default)]
     pub extra: BTreeMap<String, String>,
 }
 
@@ -1310,6 +1712,9 @@ pub struct RelationStatistics {
     pub last_analyzed: Option<String>,
     #[serde(default)]
     pub columns: BTreeMap<String, ColumnStatistics>,
+    #[serde(default)]
+    pub dialect: Option<RelationStatisticsDialectAttrs>,
+    /// Open overflow for unknown dialect attributes.
     #[serde(default)]
     pub extra: BTreeMap<String, String>,
 }
@@ -1993,6 +2398,10 @@ mod tests {
                 relation: RelationMeta {
                     name: ObjectName::full(Some("app"), Some("public"), "orders"),
                     kind: RelationKind::Table,
+                    dialect: Some(RelationDialectAttrs::Pg(PgRelationAttrs {
+                        reloptions: Some("fillfactor=90".into()),
+                        ..Default::default()
+                    })),
                     ..Default::default()
                 },
                 columns: vec![ColumnMetadata {
@@ -2021,6 +2430,10 @@ mod tests {
                     comment: None,
                     hidden: false,
                     primary_key: true,
+                    dialect: Some(ColumnDialectAttrs::Pg(PgColumnAttrs {
+                        attidentity_code: Some("d".into()),
+                        ..Default::default()
+                    })),
                     extra: BTreeMap::new(),
                 }],
                 constraints: vec![ConstraintMetadata {
@@ -2034,6 +2447,10 @@ mod tests {
                     enforced: Some(true),
                     validated: Some(true),
                     comment: None,
+                    dialect: Some(ConstraintDialectAttrs::Pg(PgConstraintAttrs {
+                        definition: Some("PRIMARY KEY (id)".into()),
+                        ..Default::default()
+                    })),
                     options: BTreeMap::new(),
                 }],
                 indexes: vec![IndexMetadata {
@@ -2062,6 +2479,10 @@ mod tests {
                     ready: true,
                     origin: None,
                     definition: None,
+                    dialect: Some(IndexDialectAttrs::Pg(PgIndexAttrs {
+                        key_count: Some(1),
+                        ..Default::default()
+                    })),
                     options: BTreeMap::new(),
                 }],
                 triggers: Vec::new(),
