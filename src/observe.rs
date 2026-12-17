@@ -581,6 +581,10 @@ impl ObservabilityProvider for InMemoryObservability {
 /// resolve it as a semantic entity/view and expand its physical binding.
 /// The semantic provider is intentionally separate from [`MetaProvider`]
 /// because semantic metadata can live outside the connected database.
+/// Relative row-estimate drift tolerated before observability statistics are
+/// treated as stale and forbidden from driving cost-aware rewrites.
+pub const DEFAULT_STATS_STALENESS_THRESHOLD: f64 = 0.25;
+
 #[derive(Clone, Copy)]
 pub struct RewriteContext<'a> {
     pub meta: &'a dyn MetaProvider,
@@ -588,6 +592,9 @@ pub struct RewriteContext<'a> {
     pub semantic: Option<&'a dyn crate::semantic::SemanticProvider>,
     /// Optional runtime caller roles for semantic policy field/row decisions.
     pub access: Option<&'a crate::semantic::SemanticAccessContext>,
+    /// Relative drift threshold used when evaluating relation statistics
+    /// freshness for cost-aware rewrites.
+    pub stats_staleness_threshold: f64,
 }
 
 impl<'a> RewriteContext<'a> {
@@ -597,6 +604,7 @@ impl<'a> RewriteContext<'a> {
             observability: None,
             semantic: None,
             access: None,
+            stats_staleness_threshold: DEFAULT_STATS_STALENESS_THRESHOLD,
         }
     }
 
@@ -609,6 +617,7 @@ impl<'a> RewriteContext<'a> {
             observability: Some(observability),
             semantic: None,
             access: None,
+            stats_staleness_threshold: DEFAULT_STATS_STALENESS_THRESHOLD,
         }
     }
 
@@ -621,6 +630,7 @@ impl<'a> RewriteContext<'a> {
             observability: None,
             semantic: Some(semantic),
             access: None,
+            stats_staleness_threshold: DEFAULT_STATS_STALENESS_THRESHOLD,
         }
     }
 
@@ -634,6 +644,7 @@ impl<'a> RewriteContext<'a> {
             observability: Some(observability),
             semantic: Some(semantic),
             access: None,
+            stats_staleness_threshold: DEFAULT_STATS_STALENESS_THRESHOLD,
         }
     }
 
@@ -650,6 +661,13 @@ impl<'a> RewriteContext<'a> {
         access: &'a crate::semantic::SemanticAccessContext,
     ) -> Self {
         self.access = Some(access);
+        self
+    }
+
+    pub fn with_stats_staleness_threshold(mut self, threshold: f64) -> Self {
+        if threshold.is_finite() && threshold >= 0.0 {
+            self.stats_staleness_threshold = threshold;
+        }
         self
     }
 

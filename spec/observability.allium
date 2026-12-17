@@ -146,6 +146,7 @@ entity LockObservation {
 entity RewriteContext {
     catalog_epoch: Integer
     observability_epoch: Integer?
+    stats_staleness_threshold: String
 }
 
 -- Dialect-owned runtime features / settings, always namespace-prefixed.

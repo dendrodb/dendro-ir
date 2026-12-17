@@ -688,6 +688,20 @@ write:
   valid+ready 非 partial 物理唯一索引精确覆盖时成立，逻辑 unique 永不冒充强制约束。
 - 扩展字段统计/观测与 base 字段一样来自当前快照/观测 provider；模型声明与运行时事实
   必须可区分。
+- Entity/View 运行时统计由 `ResolvedSemanticRelation::statistics(observability,
+  threshold)`（或 `SemanticCatalogSnapshot::resolve_relation_statistics`) 从独立
+  `ObservabilityProvider` 关系观测读取并返回 `ResolvedSemanticStatistics { snapshot_id,
+  object_id, object_kind, logical_name, physical_relation, observability_epoch,
+  estimated_rows, live_rows, stats_freshness, stale, usable, source }`；缺失观测
+  `usable=false` 且 `source=None`；陈旧度优先使用 `RelationObservation.stats_freshness`，
+  否则由 estimated/live rows + `RewriteContext.stats_staleness_threshold`（默认 0.25）
+  计算；无 schema 物理绑定可匹配唯一 `schema.table` 观测（如 embed `main.orders`）。
+- 最小代价感知改写 `decide_inner_join_swap(...)` 输出 `CostAwareRewriteDecision`：
+  仅当两侧统计 `usable`、非 stale、同一 observability epoch 且均有行估计、右表估计
+  严格更小时，将两个 scan 输入的内连接交换为更小关系在左；其他情况保持原顺序并记录
+  确定性 reason（`statistics_stale`/`statistics_unavailable`/
+  `observability_epoch_mismatch`/`rows_unavailable`/`equal_row_estimates`/
+  `current_order_not_worse`）。
 
 ### 7.8 扩展 View（视图字段）
 

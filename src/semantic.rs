@@ -16,7 +16,9 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::channel::Dialect;
-use crate::meta::{MetaError, MetaResult, TableName};
+use crate::feedback::StatsFreshness;
+use crate::meta::{MetaError, MetaResult, ObjectName, TableName};
+use crate::observe::{ObservabilityProvider, RelationObservation};
 
 pub const SEMANTIC_API_VERSION: &str = "dendro.semantic/v1";
 
@@ -796,6 +798,96 @@ impl ResolvedSemanticRelation {
     pub fn column(&self, name: &str) -> Option<&ResolvedSemanticColumn> {
         self.columns.iter().find(|col| col.matches_name(name))
     }
+
+    fn physical_observation(
+        &self,
+        observability: &dyn ObservabilityProvider,
+    ) -> Option<RelationObservation> {
+        let object = ObjectName::from_table_name(&self.physical_relation);
+        if let Some(observation) = observability.relation(&object) {
+            return Some(observation);
+        }
+        // Unqualified bindings match a unique schema-qualified relation
+        // observation by table name (e.g. embedded runtime `main.orders`).
+        if self.physical_relation.schema.is_none() {
+            let mut matches: Vec<RelationObservation> = observability
+                .relations()
+                .into_iter()
+                .filter(|observation| {
+                    observation
+                        .relation
+                        .name
+                        .eq_ignore_ascii_case(&self.physical_relation.name)
+                })
+                .collect();
+            if matches.len() == 1 {
+                return matches.pop();
+            }
+        }
+        None
+    }
+
+    /// Resolve Entity/View runtime statistics from the injected
+    /// `ObservabilityProvider`.  Missing observations yield `usable = false`;
+    /// staleness and row estimates are preserved with provenance/epoch.
+    pub fn statistics(
+        &self,
+        observability: &dyn ObservabilityProvider,
+        staleness_threshold: f64,
+    ) -> ResolvedSemanticStatistics {
+        let threshold = if staleness_threshold.is_finite() && staleness_threshold >= 0.0 {
+            staleness_threshold
+        } else {
+            crate::observe::DEFAULT_STATS_STALENESS_THRESHOLD
+        };
+        let observability_epoch = observability.epoch();
+        match self.physical_observation(observability) {
+            Some(observation) => {
+                let estimated_rows = observation.estimated_rows;
+                let live_rows = observation.live_rows;
+                let stats_freshness = observation.stats_freshness.or_else(|| {
+                    match (estimated_rows, live_rows) {
+                        (Some(estimated), Some(live)) => Some(StatsFreshness::new(
+                            estimated,
+                            live,
+                            threshold,
+                        )),
+                        _ => None,
+                    }
+                });
+                let stale = stats_freshness.is_some_and(|freshness| freshness.stale());
+                let usable = estimated_rows.or(live_rows).is_some() && !stale;
+                ResolvedSemanticStatistics {
+                    snapshot_id: self.snapshot_id.clone(),
+                    object_id: self.object_id.clone(),
+                    object_kind: self.object_kind,
+                    logical_name: self.logical_name.clone(),
+                    physical_relation: self.physical_relation.clone(),
+                    observability_epoch,
+                    estimated_rows,
+                    live_rows,
+                    stats_freshness,
+                    stale,
+                    usable,
+                    source: Some("observability".to_string()),
+                }
+            }
+            None => ResolvedSemanticStatistics {
+                snapshot_id: self.snapshot_id.clone(),
+                object_id: self.object_id.clone(),
+                object_kind: self.object_kind,
+                logical_name: self.logical_name.clone(),
+                physical_relation: self.physical_relation.clone(),
+                observability_epoch,
+                estimated_rows: None,
+                live_rows: None,
+                stats_freshness: None,
+                stale: false,
+                usable: false,
+                source: None,
+            },
+        }
+    }
 }
 
 fn bare_entity_id(reference: &str) -> &str {
@@ -1550,6 +1642,20 @@ impl SemanticCatalogSnapshot {
         Ok(Some(resolved))
     }
 
+    /// Resolve a semantic Entity/View and attach its runtime statistics from
+    /// the independent observability provider.
+    pub fn resolve_relation_statistics(
+        &self,
+        name: &str,
+        dialect: Dialect,
+        observability: &dyn ObservabilityProvider,
+        staleness_threshold: f64,
+    ) -> MetaResult<Option<ResolvedSemanticStatistics>> {
+        Ok(self
+            .resolve_relation(name, dialect)?
+            .map(|resolved| resolved.statistics(observability, staleness_threshold)))
+    }
+
     /// Versioning policy for a pinned carrier object reference.
     pub fn record_versioning(&self, object_id: &str) -> Option<RecordVersioning> {
         if let Some(entity_id) = object_id.strip_prefix("entity:") {
@@ -1562,6 +1668,116 @@ impl SemanticCatalogSnapshot {
                 .map(|entity| entity.versioning);
         }
         None
+    }
+}
+
+/// Runtime statistics resolved for a semantic Entity/View from an
+/// `ObservabilityProvider` relation observation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedSemanticStatistics {
+    pub snapshot_id: String,
+    pub object_id: String,
+    pub object_kind: SemanticObjectKind,
+    pub logical_name: String,
+    pub physical_relation: TableName,
+    pub observability_epoch: u64,
+    pub estimated_rows: Option<u64>,
+    pub live_rows: Option<u64>,
+    pub stats_freshness: Option<StatsFreshness>,
+    pub stale: bool,
+    pub usable: bool,
+    pub source: Option<String>,
+}
+
+impl ResolvedSemanticStatistics {
+    /// Best available row estimate (estimated rows preferred, live rows fallback).
+    pub fn row_estimate(&self) -> Option<u64> {
+        self.estimated_rows.or(self.live_rows)
+    }
+
+    pub fn cost_usable(&self) -> bool {
+        self.usable && !self.stale && self.row_estimate().is_some()
+    }
+}
+
+/// Minimal cost-aware rewrite decision attached to plan/IR provenance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CostAwareRewriteDecision {
+    pub applied: bool,
+    pub reason: String,
+    pub left_rows_before: Option<u64>,
+    pub right_rows_before: Option<u64>,
+    pub left_rows_after: Option<u64>,
+    pub right_rows_after: Option<u64>,
+    pub stats_epoch: Option<u64>,
+}
+
+/// Decide whether to swap the two scan inputs of an inner join so the
+/// smaller estimated relation drives the join.  Missing, stale, unusable or
+/// epoch-mismatched statistics fail closed and keep the original order.
+pub fn decide_inner_join_swap(
+    left_usable: bool,
+    right_usable: bool,
+    left_stale: bool,
+    right_stale: bool,
+    left_epoch: u64,
+    right_epoch: u64,
+    left_rows: Option<u64>,
+    right_rows: Option<u64>,
+) -> CostAwareRewriteDecision {
+    let unchanged = |reason: &str| CostAwareRewriteDecision {
+        applied: false,
+        reason: reason.to_string(),
+        left_rows_before: left_rows,
+        right_rows_before: right_rows,
+        left_rows_after: left_rows,
+        right_rows_after: right_rows,
+        stats_epoch: None,
+    };
+    if left_stale || right_stale {
+        return unchanged("statistics_stale");
+    }
+    if !left_usable || !right_usable {
+        return unchanged("statistics_unavailable");
+    }
+    if left_epoch != right_epoch {
+        return CostAwareRewriteDecision {
+            applied: false,
+            reason: "observability_epoch_mismatch".to_string(),
+            left_rows_before: left_rows,
+            right_rows_before: right_rows,
+            left_rows_after: left_rows,
+            right_rows_after: right_rows,
+            stats_epoch: Some(left_epoch),
+        };
+    }
+    let (Some(left), Some(right)) = (left_rows, right_rows) else {
+        return unchanged("rows_unavailable");
+    };
+    if right < left {
+        CostAwareRewriteDecision {
+            applied: true,
+            reason: "swap_inner_join_smaller_left".to_string(),
+            left_rows_before: Some(left),
+            right_rows_before: Some(right),
+            left_rows_after: Some(right),
+            right_rows_after: Some(left),
+            stats_epoch: Some(left_epoch),
+        }
+    } else {
+        CostAwareRewriteDecision {
+            applied: false,
+            reason: if right == left {
+                "equal_row_estimates".to_string()
+            } else {
+                "current_order_not_worse".to_string()
+            },
+            left_rows_before: Some(left),
+            right_rows_before: Some(right),
+            left_rows_after: Some(left),
+            right_rows_after: Some(right),
+            stats_epoch: Some(left_epoch),
+        }
     }
 }
 
@@ -1618,6 +1834,20 @@ pub trait SemanticProvider: Send + Sync {
                 .resolve_relation_with_policy_snapshot(name, dialect, &current),
             _ => historical.resolve_relation(name, dialect),
         }
+    }
+
+    /// Resolve Entity/View runtime statistics through the provider's active
+    /// relation resolution and the independent observability provider.
+    fn resolve_statistics(
+        &self,
+        name: &str,
+        dialect: Dialect,
+        observability: &dyn ObservabilityProvider,
+        staleness_threshold: f64,
+    ) -> MetaResult<Option<ResolvedSemanticStatistics>> {
+        Ok(self
+            .resolve_relation(name, dialect)?
+            .map(|resolved| resolved.statistics(observability, staleness_threshold)))
     }
 
     /// Extension field names owned by semantic entities can be resolved for

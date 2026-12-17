@@ -260,6 +260,30 @@ entity ResolvedSemanticRelation {
     versioning: RecordVersioning
 }
 
+entity ResolvedSemanticStatistics {
+    snapshot_id: String
+    object_id: String
+    object_kind: SemanticObjectKind
+    logical_name: String
+    physical_relation: String
+    observability_epoch: Integer
+    estimated_rows: Integer?
+    live_rows: Integer?
+    stale: Boolean
+    usable: Boolean
+    source: String?
+}
+
+entity CostAwareRewriteDecision {
+    applied: Boolean
+    reason: String
+    left_rows_before: Integer?
+    right_rows_before: Integer?
+    left_rows_after: Integer?
+    right_rows_after: Integer?
+    stats_epoch: Integer?
+}
+
 entity SemanticAccessContext {
     roles: List<String>
     principal: String?
@@ -283,6 +307,8 @@ entity PinnedResolution {
 entity Contract {
     snapshots: List<SemanticCatalogSnapshot>
     relations: List<ResolvedSemanticRelation>
+    statistics: List<ResolvedSemanticStatistics>
+    decisions: List<CostAwareRewriteDecision>
     access: List<SemanticAccessContext>
 }
 
@@ -303,6 +329,18 @@ rule PinnedResolutionUsesCurrentPolicies {
     when: resolution: PinnedResolution.created
     ensures: resolution.current_policies_only = true and
         resolution.object_id != "" and resolution.snapshot_id != ""
+}
+
+rule UsableStatisticsRequireFreshProvenance {
+    when: stats: ResolvedSemanticStatistics.created
+    ensures: stats.usable = false or
+        (stats.stale = false and stats.source != null)
+}
+
+rule CostRewriteRequiresSwapReason {
+    when: decision: CostAwareRewriteDecision.created
+    ensures: decision.applied = false or
+        decision.reason = "swap_inner_join_smaller_left"
 }
 
 rule ResolvedRelationPoliciesAreBounded {

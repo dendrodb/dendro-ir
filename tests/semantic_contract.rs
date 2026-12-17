@@ -617,3 +617,148 @@ fn pinned_record_version_validates_and_uses_current_policy_snapshot() {
     bad.object_id = "sales.order".into();
     assert!(bad.validate().is_err());
 }
+
+#[test]
+fn entity_and_view_statistics_resolve_from_observability_with_provenance() {
+    use dendro_ir::feedback::StatsFreshness;
+    use dendro_ir::meta::ObjectName;
+    use dendro_ir::observe::{InMemoryObservability, ObservabilityProvider, RelationObservation};
+
+    let mut snapshot = snapshot();
+    snapshot.views.insert(
+        "sales.order.view".into(),
+        ViewDef {
+            id: "sales.order.view".into(),
+            label: None,
+            target: "entity:sales.order".into(),
+            select: Vec::new(),
+            exclude: Vec::new(),
+            fields: Vec::new(),
+            persistence: ViewPersistence::Inline,
+            extensible: Default::default(),
+            provenance: Vec::new(),
+        },
+    );
+
+    let mut obs = InMemoryObservability::new();
+    let relation = ObjectName::simple("orders");
+    let base_obs = RelationObservation {
+        relation: relation.clone(),
+        estimated_rows: Some(120),
+        live_rows: Some(130),
+        ..Default::default()
+    };
+    obs.record_relation(base_obs.clone());
+    let entity_stats = snapshot
+        .resolve_relation_statistics("sales_order", Dialect::Pg, &obs, 0.5)
+        .expect("resolve stats")
+        .expect("entity stats");
+    assert_eq!(entity_stats.object_kind, SemanticObjectKind::Entity);
+    assert_eq!(entity_stats.object_id, "entity:sales.order");
+    assert_eq!(entity_stats.snapshot_id, "snap_test");
+    assert_eq!(entity_stats.physical_relation.name, "orders");
+    assert_eq!(entity_stats.estimated_rows, Some(120));
+    assert_eq!(entity_stats.live_rows, Some(130));
+    assert_eq!(entity_stats.row_estimate(), Some(120));
+    assert_eq!(entity_stats.source.as_deref(), Some("observability"));
+    assert_eq!(entity_stats.observability_epoch, obs.epoch());
+    assert!(!entity_stats.stale);
+    assert!(entity_stats.usable);
+
+    let view_stats = snapshot
+        .resolve_relation_statistics("sales_order_view", Dialect::Pg, &obs, 0.5)
+        .expect("resolve view stats")
+        .expect("view stats");
+    assert_eq!(view_stats.object_kind, SemanticObjectKind::View);
+    assert_eq!(view_stats.object_id, "view:sales.order.view");
+    assert_eq!(view_stats.estimated_rows, Some(120));
+    assert!(view_stats.usable);
+
+    // Stale statistics stay provenance-tagged but are not usable for rewrites.
+    obs.record_relation(RelationObservation {
+        relation: relation.clone(),
+        estimated_rows: Some(120),
+        live_rows: Some(900),
+        stats_freshness: Some(StatsFreshness::new(120, 900, 0.25)),
+        ..Default::default()
+    });
+    let stale = snapshot
+        .resolve_relation_statistics("sales_order", Dialect::Pg, &obs, 0.25)
+        .unwrap()
+        .unwrap();
+    assert!(stale.stale);
+    assert!(!stale.usable);
+    assert!(!stale.cost_usable());
+    assert_eq!(stale.source.as_deref(), Some("observability"));
+
+    // Missing observation: fail closed (unusable, no source).
+    let empty = InMemoryObservability::new();
+    let missing = snapshot
+        .resolve_relation_statistics("sales_order", Dialect::Pg, &empty, 0.25)
+        .unwrap()
+        .unwrap();
+    assert!(!missing.usable);
+    assert!(missing.source.is_none());
+    assert_eq!(missing.row_estimate(), None);
+
+    // Unqualified binding relation matches a unique schema-qualified
+    // observation (embedded runtime records `main.orders`).
+    let mut qualified = InMemoryObservability::new();
+    qualified.record_relation(RelationObservation {
+        relation: ObjectName::qualified("main", "orders"),
+        estimated_rows: Some(7),
+        ..Default::default()
+    });
+    let fallback = snapshot
+        .resolve_relation_statistics("sales_order", Dialect::Pg, &qualified, 0.25)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fallback.estimated_rows, Some(7));
+    assert!(fallback.usable);
+}
+
+#[test]
+fn cost_aware_inner_join_decision_swaps_only_with_fresh_same_epoch_stats() {
+    let swapped = decide_inner_join_swap(
+        true,
+        true,
+        false,
+        false,
+        9,
+        9,
+        Some(1000),
+        Some(10),
+    );
+    assert!(swapped.applied);
+    assert_eq!(swapped.reason, "swap_inner_join_smaller_left");
+    assert_eq!(swapped.left_rows_before, Some(1000));
+    assert_eq!(swapped.right_rows_after, Some(1000));
+    assert_eq!(swapped.stats_epoch, Some(9));
+    assert_eq!(swapped.left_rows_after, Some(10));
+
+    let already_small = decide_inner_join_swap(
+        true, true, false, false, 1, 1, Some(10), Some(1000),
+    );
+    assert!(!already_small.applied);
+    assert_eq!(already_small.reason, "current_order_not_worse");
+
+    let equal = decide_inner_join_swap(true, true, false, false, 1, 1, Some(10), Some(10));
+    assert!(!equal.applied);
+    assert_eq!(equal.reason, "equal_row_estimates");
+
+    let stale = decide_inner_join_swap(true, true, true, false, 1, 1, Some(10), Some(1));
+    assert!(!stale.applied);
+    assert_eq!(stale.reason, "statistics_stale");
+
+    let unusable = decide_inner_join_swap(true, false, false, false, 1, 1, Some(10), Some(1));
+    assert!(!unusable.applied);
+    assert_eq!(unusable.reason, "statistics_unavailable");
+
+    let epoch = decide_inner_join_swap(true, true, false, false, 1, 2, Some(10), Some(1));
+    assert!(!epoch.applied);
+    assert_eq!(epoch.reason, "observability_epoch_mismatch");
+
+    let no_rows = decide_inner_join_swap(true, true, false, false, 1, 1, Some(10), None);
+    assert!(!no_rows.applied);
+    assert_eq!(no_rows.reason, "rows_unavailable");
+}
