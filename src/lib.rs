@@ -39,6 +39,7 @@ pub mod lease;
 pub mod legalize;
 pub mod index_file;
 pub mod index_maint;
+pub mod import_export_job;
 pub mod index_store;
 pub mod lifecycle;
 pub mod memo;
