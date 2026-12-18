@@ -511,6 +511,19 @@ extensible:
   SSA 操作数 + relation/alias/member_columns 结构化属性），emitter 按目标方言生成
   correlated `(SELECT COUNT(*) FROM member WHERE join)`；表达式校验仍禁止在其他
   作用域或嵌套 collection 使用 collection。
+- View collection 字段展开/交叉集合：`ResolvedSemanticCollection` 记录
+  `parent_columns`（root 物理 join 列，与 `member_columns` 对齐）及 `columns`
+  （`ResolvedSemanticCollectionColumn { field_id, logical_name, physical_column,
+  type_name, nullable, sensitive, writable, extension_id }`）；
+  `select: ["<collection>.*"]` / `["<collection>.<field>"]` 在目标为 aggregate 时展开为
+  view 的 `ResolvedSemanticColumn`（`kind: Collection`、`join:
+  ResolvedColumnJoin { join_id: "collection:<name>", relation: member relation,
+  kind: left, on: parent_columns = member_columns }`）；`as` 在 `collection.*` 上作为
+  `<alias>_<field>` 前缀、在单字段选择上作为输出名；`exclude: ["<collection>.<field>"]`
+  或 `<collection>.*` 移除展开字段；展开后逻辑名与已有 root/view/其他 collection
+  输出名冲突时直接失败关闭（需 `as` 或 `exclude` 解决）；多个 collection 同时选择时
+  生成确定性 `LEFT JOIN` 链，lowering 复用通用 join 插入，形成交叉集合查询行展开，
+  `count` 可同时引用多个 collection 生成多个 correlated 聚合。
 - View 的版本语义解析自 target：
   - target 为 `latest` Entity：按当前活动快照；
   - target 为 `pinned` Entity 或 pinned 聚合：默认按记录/聚合实例快照；
@@ -834,6 +847,12 @@ members:
   policy_covered, relation_covered, resolved_lane, fail_closed }` 审计记录；parser
   lowering 对已 attest 的 PG 原生化策略跳过语义 `std.filter` 合成并在 scan/DML 节点
   记录 `pg.rls.*` provenance（原生 RLS 由数据库执行），其余情况 fail-closed。
+- Policy 审计矩阵：`build_policy_audit_matrix(snapshot, dialect, attestation)` 返回
+  `PolicyAuditMatrix { snapshot_id, dialect, entries: PolicyAuditEntry[], counts,
+  lanes }`；每条 policy 记录 resource/effect/actions/roles/fields、condition/mask、
+  requested/effective lane、attested、fail_closed/reason 与 provenance；native_rls
+  按目标 dialect 能力与显式 attestation（含绑定物理关系）解析，无法解析时记入
+  `fail_closed_count` 并保留原因（不静默降级为 semantic_filter）。
 
 ## 8. Policy 与字段/行权限
 
@@ -990,9 +1009,9 @@ scope active/epoch 指针、写前 journal + 原子 rename 提交点与崩溃恢
 
 ## 11. 非目标与后续工作
 
-- 表达式集合扩展：join 后多列 collection 展开/交叉集合、复合类型多列/嵌套成员物理
-  展开、复杂 JSON key 路径、扩展表 join 的多跳/聚合关系计划（当前已支持单层
-  base↔joined 扩展表 left/inner join）；
+- 表达式集合扩展：复合类型多列/嵌套成员物理展开、复杂 JSON key 路径、扩展表 join
+  的多跳/聚合关系计划（当前已支持单层 base↔joined 扩展表 left/inner join、View
+  单层 collection 字段 LEFT JOIN 展开与交叉集合查询）；
 - 写入/DML policy 执行、字段脱敏/掩码与原生 RLS attestation 门禁/lowering 已实现
   （SELECT/DML read/write row policy、PG attested native_rls 下推、其余方言
   fail-closed）；RLS policy 审计矩阵仍属后续；

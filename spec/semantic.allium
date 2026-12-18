@@ -25,7 +25,7 @@ value SemanticTypeForm { kind: scalar | struct | enum }
 
 value SemanticObjectKind { kind: entity | view }
 
-value ResolvedColumnKind { kind: base | extension | derived | view }
+value ResolvedColumnKind { kind: base | extension | derived | view | collection }
 
 value SemanticExpr {
     op: String
@@ -211,8 +211,40 @@ entity RlsLaneResolution {
     physical_relation: String
     requested_lane: RlsLane?
     attested: Boolean
+    policy_covered: Boolean
+    relation_covered: Boolean
     resolved_lane: RlsLane
     fail_closed: Boolean
+}
+
+entity PolicyAuditEntry {
+    policy_id: String
+    resource: String
+    effect: PolicyEffect
+    actions: List<String>
+    roles: List<String>
+    fields: List<String>
+    has_condition: Boolean
+    mask_kind: String?
+    requested_lane: RlsLane?
+    effective_lane: RlsLane?
+    attested: Boolean
+    fail_closed: Boolean
+    reason: String?
+    provenance: List<String>
+}
+
+entity PolicyAuditMatrix {
+    snapshot_id: String
+    dialect: String
+    entries: List<PolicyAuditEntry>
+    semantic_filter_count: Integer
+    native_rls_count: Integer
+    fail_closed_count: Integer
+    masked_count: Integer
+    row_condition_count: Integer
+    field_policy_count: Integer
+    lanes: List<RlsLaneCapability>
 }
 
 entity PolicyDef {
@@ -259,6 +291,7 @@ entity SemanticCatalogSnapshot {
     rls_capabilities: List<RlsLaneCapability>
     native_rls_attestations: List<NativeRlsAttestation>
     rls_lane_resolutions: List<RlsLaneResolution>
+    policy_audit_matrices: List<PolicyAuditMatrix>
     types: List<SemanticTypeDef>
     provenance: List<String>
 }
@@ -285,6 +318,17 @@ entity ResolvedSemanticColumn {
     extension_id: String?
 }
 
+entity ResolvedSemanticCollectionColumn {
+    field_id: String
+    logical_name: String
+    physical_column: String
+    type_name: String
+    nullable: Boolean
+    sensitive: Boolean
+    writable: Boolean
+    extension_id: String?
+}
+
 entity ResolvedSemanticCollection {
     name: String
     member_entity: String
@@ -292,6 +336,8 @@ entity ResolvedSemanticCollection {
     physical_relation: String
     member_columns: List<String>
     parent_fields: List<String>
+    parent_columns: List<String>
+    columns: List<ResolvedSemanticCollectionColumn>
 }
 
 entity ResolvedSemanticRelation {
@@ -736,5 +782,38 @@ invariant ResolvedRelationsAreVersioned {
 rule ResolvedCollectionHasColumns {
     when: collection: ResolvedSemanticCollection.created
     ensures: collection.name != "" and collection.member_columns.count >= 0 and
-        collection.parent_fields.count >= 0
+        collection.parent_fields.count >= 0 and
+        collection.member_columns.count = collection.parent_columns.count
+}
+
+rule CollectionColumnHasPhysicalMapping {
+    when: column: ResolvedSemanticCollectionColumn.created
+    ensures: column.field_id != "" and column.logical_name != "" and
+        column.physical_column != ""
+}
+
+rule PolicyAuditEntryCarriesEnforcementState {
+    when: entry: PolicyAuditEntry.created
+    ensures: entry.policy_id != "" and entry.resource != "" and
+        ((entry.effective_lane = semantic_filter or entry.effective_lane = native_rls)
+         or entry.fail_closed = true)
+}
+
+rule PolicyAuditNativeLaneRequiresAttestation {
+    when: entry: PolicyAuditEntry.created
+    ensures: entry.effective_lane != native_rls or entry.attested = true
+}
+
+rule PolicyAuditMatrixCountsFailClosed {
+    when: matrix: PolicyAuditMatrix.created
+    ensures: matrix.snapshot_id != "" and matrix.dialect != "" and
+        matrix.fail_closed_count >= 0 and matrix.semantic_filter_count >= 0 and
+        matrix.native_rls_count >= 0 and matrix.masked_count >= 0 and
+        matrix.row_condition_count >= 0 and matrix.field_policy_count >= 0
+}
+
+rule RlsLaneResolutionCoverageIsExplicit {
+    when: resolution: RlsLaneResolution.created
+    ensures: resolution.resolved_lane != native_rls or
+        (resolution.policy_covered = true and resolution.relation_covered = true)
 }

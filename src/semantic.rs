@@ -861,6 +861,230 @@ pub fn resolve_policy_rls_lane_report(
     })
 }
 
+/// One policy row in the effective enforcement audit matrix.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyAuditEntry {
+    pub policy_id: String,
+    pub resource: String,
+    pub effect: PolicyEffect,
+    #[serde(default)]
+    pub actions: Vec<String>,
+    #[serde(default)]
+    pub roles: Vec<String>,
+    #[serde(default)]
+    pub fields: Vec<String>,
+    pub has_condition: bool,
+    #[serde(default)]
+    pub mask_kind: Option<String>,
+    #[serde(default)]
+    pub requested_lane: Option<RlsLane>,
+    /// Effective enforcement lane; `None` when the policy fails closed.
+    #[serde(default)]
+    pub effective_lane: Option<RlsLane>,
+    pub attested: bool,
+    pub fail_closed: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub provenance: Vec<String>,
+}
+
+/// Policy enforcement audit matrix for one snapshot and target dialect.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyAuditMatrix {
+    pub snapshot_id: String,
+    pub dialect: Dialect,
+    #[serde(default)]
+    pub entries: Vec<PolicyAuditEntry>,
+    pub semantic_filter_count: usize,
+    pub native_rls_count: usize,
+    pub fail_closed_count: usize,
+    pub masked_count: usize,
+    pub row_condition_count: usize,
+    pub field_policy_count: usize,
+    #[serde(default)]
+    pub lanes: Vec<RlsLaneCapability>,
+}
+
+fn policy_resource_physical_relation(
+    snapshot: &SemanticCatalogSnapshot,
+    resource: &str,
+    dialect: Dialect,
+) -> Result<String, String> {
+    let Some((kind, id)) = resource.split_once(':') else {
+        return Err(format!(
+            "policy resource `{resource}` must use <kind>:<id>"
+        ));
+    };
+    let entity_id = match kind {
+        "entity" => Some(id.to_string()),
+        "aggregate" => {
+            let aggregate = snapshot
+                .aggregate(id)
+                .ok_or_else(|| format!("policy aggregate resource `{resource}` does not resolve"))?;
+            aggregate
+                .root
+                .strip_prefix("entity:")
+                .map(str::to_string)
+                .or_else(|| Some(aggregate.root.clone()))
+        }
+        "view" => {
+            let view = snapshot
+                .views
+                .get(id)
+                .or_else(|| snapshot.views.get(&format!("view:{id}")))
+                .ok_or_else(|| format!("policy view resource `{resource}` does not resolve"))?;
+            if let Some(entity) = view.target.strip_prefix("entity:") {
+                Some(entity.to_string())
+            } else if let Some(aggregate_id) = view.target.strip_prefix("aggregate:") {
+                snapshot
+                    .aggregate(aggregate_id)
+                    .map(|aggregate| {
+                        aggregate
+                            .root
+                            .strip_prefix("entity:")
+                            .unwrap_or(&aggregate.root)
+                            .to_string()
+                    })
+            } else {
+                None
+            }
+        }
+        other => {
+            return Err(format!(
+                "policy resource `{resource}` has unsupported kind `{other}`"
+            ))
+        }
+    };
+    let Some(entity_id) = entity_id else {
+        return Err(format!(
+            "policy resource `{resource}` target does not resolve to an entity"
+        ));
+    };
+    let binding = snapshot
+        .binding_for_entity(&entity_id, dialect)
+        .map_err(|error| error.message)?
+        .ok_or_else(|| {
+            format!(
+                "policy resource `{resource}` target entity `{entity_id}` has no binding for dialect {}",
+                dialect.name()
+            )
+        })?;
+    let table = binding.relation_table_name();
+    Ok(match &table.schema {
+        Some(schema) if !schema.is_empty() => format!("{schema}.{}", table.name),
+        _ => table.name,
+    })
+}
+
+/// Build the deterministic policy enforcement audit matrix for a snapshot and
+/// dialect.  Native RLS policies are resolved through the explicit
+/// attestation; any policy that cannot resolve safely is recorded as
+/// `fail_closed` with its reason rather than silently downgraded.
+pub fn build_policy_audit_matrix(
+    snapshot: &SemanticCatalogSnapshot,
+    dialect: Dialect,
+    attestation: Option<&NativeRlsAttestation>,
+) -> PolicyAuditMatrix {
+    let mut entries = Vec::new();
+    for policy in snapshot.policies.values() {
+        let mask_kind = policy.mask.as_ref().map(|mask| mask.kind().to_string());
+        let mut effective_lane = None;
+        let mut attested = false;
+        let mut fail_closed = false;
+        let mut reason = None;
+        if policy.lane == Some(RlsLane::NativeRls) {
+            match resolve_rls_lane(dialect, Some(RlsLane::NativeRls), true) {
+                Err(error) => {
+                    fail_closed = true;
+                    reason = Some(error.message);
+                }
+                Ok(_) => {
+                    match policy_resource_physical_relation(snapshot, &policy.resource, dialect) {
+                        Ok(relation) => {
+                            match resolve_policy_rls_lane_report(
+                                dialect,
+                                policy,
+                                &relation,
+                                attestation,
+                            ) {
+                                Ok(report) => {
+                                    effective_lane = Some(report.resolved_lane);
+                                    attested = report.attested;
+                                }
+                                Err(error) => {
+                                    fail_closed = true;
+                                    reason = Some(error.message);
+                                }
+                            }
+                        }
+                        Err(message) => {
+                            fail_closed = true;
+                            reason = Some(message);
+                        }
+                    }
+                }
+            }
+        } else {
+            match resolve_rls_lane(dialect, policy.lane, false) {
+                Ok(lane) => effective_lane = Some(lane),
+                Err(error) => {
+                    fail_closed = true;
+                    reason = Some(error.message);
+                }
+            }
+        }
+        entries.push(PolicyAuditEntry {
+            policy_id: policy.id.clone(),
+            resource: policy.resource.clone(),
+            effect: policy.effect,
+            actions: policy.actions.clone(),
+            roles: policy.roles.clone(),
+            fields: policy.fields.clone(),
+            has_condition: policy.condition.is_some(),
+            mask_kind,
+            requested_lane: policy.lane,
+            effective_lane,
+            attested,
+            fail_closed,
+            reason,
+            provenance: policy.provenance.clone(),
+        });
+    }
+    entries.sort_by(|a, b| a.policy_id.cmp(&b.policy_id));
+    let semantic_filter_count = entries
+        .iter()
+        .filter(|entry| entry.effective_lane == Some(RlsLane::SemanticFilter))
+        .count();
+    let native_rls_count = entries
+        .iter()
+        .filter(|entry| entry.effective_lane == Some(RlsLane::NativeRls))
+        .count();
+    let fail_closed_count = entries.iter().filter(|entry| entry.fail_closed).count();
+    let masked_count = entries
+        .iter()
+        .filter(|entry| entry.mask_kind.is_some())
+        .count();
+    let row_condition_count = entries.iter().filter(|entry| entry.has_condition).count();
+    let field_policy_count = entries
+        .iter()
+        .filter(|entry| !entry.fields.is_empty())
+        .count();
+    PolicyAuditMatrix {
+        snapshot_id: snapshot.snapshot_id.clone(),
+        dialect,
+        entries,
+        semantic_filter_count,
+        native_rls_count,
+        fail_closed_count,
+        masked_count,
+        row_condition_count,
+        field_policy_count,
+        lanes: rls_lane_matrix(),
+    }
+}
+
+/// One applied field mask recorded for runtime/emission provenance.
 /// One applied field mask recorded for runtime/emission provenance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FieldMaskApplication {
@@ -1303,6 +1527,8 @@ pub enum ResolvedColumnKind {
     Extension,
     Derived,
     View,
+    /// A member-collection field expanded through a left join on the view.
+    Collection,
 }
 
 /// Resolved join plan attached to a column sourced from an extension table.
@@ -1354,8 +1580,27 @@ impl ResolvedSemanticColumn {
     }
 }
 
+/// One resolved member field exposed when a view expands a collection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedSemanticCollectionColumn {
+    pub field_id: String,
+    pub logical_name: String,
+    #[serde(default)]
+    pub physical_column: String,
+    #[serde(default)]
+    pub type_name: String,
+    #[serde(default)]
+    pub nullable: bool,
+    #[serde(default)]
+    pub sensitive: bool,
+    #[serde(default)]
+    pub writable: bool,
+    #[serde(default)]
+    pub extension_id: Option<String>,
+}
+
 /// One owned aggregate member collection resolved for a view's
-/// `count(collection)` expressions.
+/// `count(collection)` expressions and collection-field expansion joins.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResolvedSemanticCollection {
     pub name: String,
@@ -1370,6 +1615,12 @@ pub struct ResolvedSemanticCollection {
     /// Root-side canonical field references (`entity:<root>#<field-id>`).
     #[serde(default)]
     pub parent_fields: Vec<String>,
+    /// Root-side physical join columns aligned with `member_columns`.
+    #[serde(default)]
+    pub parent_columns: Vec<String>,
+    /// Plain physical member fields available for view expansion.
+    #[serde(default)]
+    pub columns: Vec<ResolvedSemanticCollectionColumn>,
 }
 
 /// Result of resolving a logical relation name through the semantic layer.
@@ -1392,6 +1643,75 @@ pub struct ResolvedSemanticRelation {
     pub policies: Vec<PolicyDef>,
     #[serde(default)]
     pub versioning: RecordVersioning,
+}
+
+fn parse_view_collection_path(path: &str, collections: &[String]) -> Option<(String, String)> {
+    let (collection, field) = path.split_once('.')?;
+    if collection.is_empty()
+        || collection.contains(':')
+        || path.starts_with("entity:")
+        || path.starts_with("extension:")
+        || path.starts_with("view:")
+    {
+        return None;
+    }
+    if collections
+        .iter()
+        .any(|candidate| candidate.eq_ignore_ascii_case(collection))
+    {
+        Some((collection.to_string(), field.to_string()))
+    } else {
+        None
+    }
+}
+
+fn collection_column_excluded(
+    view: &ViewDef,
+    collection: &str,
+    column: &ResolvedSemanticCollectionColumn,
+) -> bool {
+    view.exclude.iter().any(|excluded| {
+        let trimmed = excluded.trim();
+        if trimmed == "*" {
+            return false;
+        }
+        if let Some((excluded_collection, field)) = trimmed.split_once('.') {
+            if excluded_collection.eq_ignore_ascii_case(collection) {
+                return field == "*"
+                    || field.eq_ignore_ascii_case(&column.field_id)
+                    || field.eq_ignore_ascii_case(&column.logical_name);
+            }
+        }
+        let qualified_id = format!("{}.{}", collection, column.field_id);
+        let qualified_name = format!("{}.{}", collection, column.logical_name);
+        trimmed.eq_ignore_ascii_case(&qualified_id)
+            || trimmed.eq_ignore_ascii_case(&qualified_name)
+    })
+}
+
+fn register_view_column(
+    view_id: &str,
+    resolved: &mut ResolvedSemanticRelation,
+    used_names: &mut BTreeSet<String>,
+    column: ResolvedSemanticColumn,
+) -> MetaResult<()> {
+    let mut own_names = BTreeSet::new();
+    for name in std::iter::once(column.field_id.as_str())
+        .chain(std::iter::once(column.logical_name.as_str()))
+        .chain(column.aliases.iter().map(String::as_str))
+    {
+        let lower = name.to_ascii_lowercase();
+        if !own_names.insert(lower.clone()) {
+            continue;
+        }
+        if !used_names.insert(lower) {
+            return Err(MetaError::new(format!(
+                "view `{view_id}` expanded column name `{name}` collides; use an explicit `as` alias or `exclude`"
+            )));
+        }
+    }
+    resolved.columns.push(column);
+    Ok(())
 }
 
 impl ResolvedSemanticRelation {
@@ -1951,7 +2271,16 @@ impl SemanticCatalogSnapshot {
                 }
             }
         }
-        if names.is_empty() {
+        let path_candidates: Vec<String> = view
+            .select
+            .iter()
+            .map(|item| item.path.clone())
+            .chain(view.exclude.iter().cloned())
+            .collect();
+        let has_derived_collection = !names.is_empty();
+        if !has_derived_collection
+            && !path_candidates.iter().any(|path| path != "*" && path.contains('.'))
+        {
             return Ok(Vec::new());
         }
         let Some(aggregate_id) = view.target.strip_prefix("aggregate:") else {
@@ -1996,6 +2325,36 @@ impl SemanticCatalogSnapshot {
                 }
             }
         }
+        for path in &path_candidates {
+            if path == "*"
+                || path.starts_with("entity:")
+                || path.starts_with("extension:")
+                || path.starts_with("view:")
+            {
+                continue;
+            }
+            if let Some((collection, _field)) = path.split_once('.') {
+                if let Some(member) = members.get(&collection.to_ascii_lowercase()) {
+                    if let Some(canonical) = &member.collection {
+                        names.insert(canonical.clone());
+                    } else {
+                        names.insert(collection.to_string());
+                    }
+                }
+            }
+        }
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let root_binding = self
+            .binding_for_entity(root_id, dialect)?
+            .ok_or_else(|| {
+                MetaError::new(format!(
+                    "view `{}` aggregate root `{root_id}` has no binding for dialect {}",
+                    view.id,
+                    dialect.name()
+                ))
+            })?;
         let mut out = Vec::new();
         for name in names {
             let Some(member) = members.get(&name.to_ascii_lowercase()) else {
@@ -2037,6 +2396,7 @@ impl SemanticCatalogSnapshot {
             }
             let mut member_columns = Vec::new();
             let mut parent_fields = Vec::new();
+            let mut parent_columns = Vec::new();
             for (member_ref, parent_ref) in member
                 .join
                 .member_fields
@@ -2133,7 +2493,52 @@ impl SemanticCatalogSnapshot {
                         "collection `{name}` parent field `{parent_ref}` does not resolve"
                     )));
                 };
+                let Some(parent_mapping) = Self::binding_field_for(root_binding, parent_field)
+                else {
+                    return Err(MetaError::new(format!(
+                        "collection `{name}` parent binding `{}` does not map field `{}`",
+                        root_binding.id, parent_field.id
+                    )));
+                };
+                if parent_mapping.expr.is_some() || parent_mapping.json_path.is_some() {
+                    return Err(MetaError::new(format!(
+                        "collection `{name}` parent join field `{}` must map to a plain physical column",
+                        parent_field.id
+                    )));
+                }
+                let Some(parent_column) = parent_mapping.physical_column() else {
+                    return Err(MetaError::new(format!(
+                        "collection `{name}` parent binding `{}` has no physical column for field `{}`",
+                        root_binding.id, parent_field.id
+                    )));
+                };
+                parent_columns.push(parent_column.to_string());
                 parent_fields.push(format!("entity:{root_id}#{}", parent_field.id));
+            }
+            let mut columns = Vec::new();
+            for (field, _kind) in self.entity_fields(member_entity_id) {
+                if field.derived.is_some() {
+                    continue;
+                }
+                let Some(mapping) = Self::binding_field_for(member_binding, field) else {
+                    continue;
+                };
+                if mapping.expr.is_some() || mapping.json_path.is_some() {
+                    continue;
+                }
+                let Some(column) = mapping.physical_column() else {
+                    continue;
+                };
+                columns.push(ResolvedSemanticCollectionColumn {
+                    field_id: field.id.clone(),
+                    logical_name: field.exposed_name().to_string(),
+                    physical_column: column.to_string(),
+                    type_name: field.type_name.clone(),
+                    nullable: field.nullable,
+                    sensitive: field.sensitive,
+                    writable: field.writable,
+                    extension_id: field.extension_id.clone(),
+                });
             }
             out.push(ResolvedSemanticCollection {
                 name: name.clone(),
@@ -2142,6 +2547,8 @@ impl SemanticCatalogSnapshot {
                 physical_relation: member_binding.relation_table_name(),
                 member_columns,
                 parent_fields,
+                parent_columns,
+                columns,
             });
         }
         Ok(out)
@@ -2245,9 +2652,20 @@ impl SemanticCatalogSnapshot {
                     dialect.name()
                 )));
             };
+            // Resolve collections first so `<collection>.*` and
+            // `<collection>.<field>` selections can expand joined columns.
+            resolved.collections = self.resolve_view_collections(view, target_entity, dialect)?;
+            let collection_names: Vec<String> = resolved
+                .collections
+                .iter()
+                .map(|collection| collection.name.clone())
+                .collect();
             // View aliases: apply view field aliases/expose names as
             // additional logical names where they map to target columns.
             for item in &view.select {
+                if parse_view_collection_path(&item.path, &collection_names).is_some() {
+                    continue;
+                }
                 if let Some(alias) = &item.alias {
                     if let Some(column) = resolved.columns.iter_mut().find(|col| {
                         col.matches_name(item.path.rsplit('#').next().unwrap_or(&item.path))
@@ -2275,6 +2693,114 @@ impl SemanticCatalogSnapshot {
                     }
                 }
             }
+            let mut used_names: BTreeSet<String> = BTreeSet::new();
+            for column in &resolved.columns {
+                for name in std::iter::once(column.field_id.as_str())
+                    .chain(std::iter::once(column.logical_name.as_str()))
+                    .chain(column.aliases.iter().map(String::as_str))
+                {
+                    used_names.insert(name.to_ascii_lowercase());
+                }
+            }
+            // Expand selected owned collections into queried columns joined
+            // from the aggregate member relation.  Multiple selected
+            // collections produce deterministic left-join chains.
+            for item in &view.select {
+                let Some((collection_name, field_part)) =
+                    parse_view_collection_path(&item.path, &collection_names)
+                else {
+                    continue;
+                };
+                let Some(collection) = resolved
+                    .collections
+                    .iter()
+                    .find(|collection| collection.name.eq_ignore_ascii_case(&collection_name))
+                    .cloned()
+                else {
+                    continue;
+                };
+                if collection.member_columns.is_empty()
+                    || collection.member_columns.len() != collection.parent_columns.len()
+                {
+                    return Err(MetaError::new(format!(
+                        "collection `{}` has mismatched join columns for view expansion",
+                        collection.name
+                    )));
+                }
+                let on: Vec<BindingJoinColumnPair> = collection
+                    .parent_columns
+                    .iter()
+                    .zip(&collection.member_columns)
+                    .map(|(left, right)| BindingJoinColumnPair {
+                        left: left.clone(),
+                        right: right.clone(),
+                    })
+                    .collect();
+                let join = ResolvedColumnJoin {
+                    join_id: format!("collection:{}", collection.name),
+                    relation: collection.physical_relation.clone(),
+                    kind: BindingJoinKind::Left,
+                    on,
+                };
+                if field_part.trim() == "*" {
+                    for member_column in &collection.columns {
+                        if collection_column_excluded(view, &collection.name, member_column) {
+                            continue;
+                        }
+                        let logical_name = match &item.alias {
+                            Some(prefix) => format!("{prefix}_{}", member_column.logical_name),
+                            None => member_column.logical_name.clone(),
+                        };
+                        let column = ResolvedSemanticColumn {
+                            field_id: format!("{}.{}", collection.name, member_column.field_id),
+                            logical_name,
+                            aliases: Vec::new(),
+                            physical_column: Some(member_column.physical_column.clone()),
+                            expr: None,
+                            json_path: None,
+                            join: Some(join.clone()),
+                            type_name: member_column.type_name.clone(),
+                            kind: ResolvedColumnKind::Collection,
+                            writable: false,
+                            sensitive: member_column.sensitive,
+                            extension_id: member_column.extension_id.clone(),
+                        };
+                        register_view_column(&view.id, &mut resolved, &mut used_names, column)?;
+                    }
+                } else {
+                    let Some(member_column) = collection.columns.iter().find(|column| {
+                        column.field_id.eq_ignore_ascii_case(&field_part)
+                            || column.logical_name.eq_ignore_ascii_case(&field_part)
+                    }) else {
+                        return Err(MetaError::new(format!(
+                            "view `{}` selects unknown field `{field_part}` on collection `{}`",
+                            view.id, collection.name
+                        )));
+                    };
+                    if collection_column_excluded(view, &collection.name, member_column) {
+                        continue;
+                    }
+                    let logical_name = item
+                        .alias
+                        .clone()
+                        .unwrap_or_else(|| member_column.logical_name.clone());
+                    let column = ResolvedSemanticColumn {
+                        field_id: format!("{}.{}", collection.name, member_column.field_id),
+                        logical_name,
+                        aliases: Vec::new(),
+                        physical_column: Some(member_column.physical_column.clone()),
+                        expr: None,
+                        json_path: None,
+                        join: Some(join),
+                        type_name: member_column.type_name.clone(),
+                        kind: ResolvedColumnKind::Collection,
+                        writable: false,
+                        sensitive: member_column.sensitive,
+                        extension_id: member_column.extension_id.clone(),
+                    };
+                    register_view_column(&view.id, &mut resolved, &mut used_names, column)?;
+                }
+            }
             // View-owned derived fields are queryable without a physical
             // column; carry their expression for lowering.
             for field in &view.fields {
@@ -2285,7 +2811,7 @@ impl SemanticCatalogSnapshot {
                 {
                     continue;
                 }
-                resolved.columns.push(ResolvedSemanticColumn {
+                let column = ResolvedSemanticColumn {
                     field_id: field.id.clone(),
                     logical_name: field.exposed_name().to_string(),
                     aliases: field.aliases.clone(),
@@ -2298,7 +2824,8 @@ impl SemanticCatalogSnapshot {
                     writable: field.writable,
                     sensitive: field.sensitive,
                     extension_id: field.extension_id.clone(),
-                });
+                };
+                register_view_column(&view.id, &mut resolved, &mut used_names, column)?;
             }
             // Extension fields targeting a view are derived view fields too.
             for extension in self.extensions.values() {
@@ -2313,7 +2840,7 @@ impl SemanticCatalogSnapshot {
                     {
                         continue;
                     }
-                    resolved.columns.push(ResolvedSemanticColumn {
+                    let column = ResolvedSemanticColumn {
                         field_id: field.id.clone(),
                         logical_name: field.exposed_name().to_string(),
                         aliases: field.aliases.clone(),
@@ -2326,10 +2853,10 @@ impl SemanticCatalogSnapshot {
                         writable: field.writable,
                         sensitive: field.sensitive,
                         extension_id: field.extension_id.clone(),
-                    });
+                    };
+                    register_view_column(&view.id, &mut resolved, &mut used_names, column)?;
                 }
             }
-            resolved.collections = self.resolve_view_collections(view, target_entity, dialect)?;
             let mut resources = BTreeSet::new();
             resources.insert(view.view_ref());
             resources.insert(target_entity.entity_ref());

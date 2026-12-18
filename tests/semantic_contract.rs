@@ -1133,3 +1133,112 @@ fn native_rls_attestation_scopes_policy_relation_and_dialect() {
         );
     }
 }
+
+
+#[test]
+fn policy_audit_matrix_reports_lanes_masks_and_fail_closed_entries() {
+    let mut snap = snapshot();
+    snap.policies.insert(
+        "p.semantic".into(),
+        PolicyDef {
+            id: "p.semantic".into(),
+            resource: "entity:sales.order".into(),
+            fields: Vec::new(),
+            actions: vec!["read".into()],
+            effect: PolicyEffect::Allow,
+            roles: Vec::new(),
+            condition: Some(SemanticExpr(serde_json::json!({
+                "op": "eq",
+                "args": [
+                    { "op": "field", "ref": "entity:sales.order#id" },
+                    { "op": "literal", "value": "1" }
+                ]
+            }))),
+            mask: None,
+            lane: None,
+            extension_id: None,
+            provenance: vec!["model.yaml".into()],
+        },
+    );
+    snap.policies.insert(
+        "p.mask".into(),
+        PolicyDef {
+            id: "p.mask".into(),
+            resource: "entity:sales.order".into(),
+            fields: vec!["entity:sales.order#order_no".into()],
+            actions: vec!["read".into()],
+            effect: PolicyEffect::Allow,
+            roles: vec!["finance".into()],
+            condition: None,
+            mask: Some(FieldMaskDef::Redact {
+                replacement: Some("***".into()),
+            }),
+            lane: Some(RlsLane::SemanticFilter),
+            extension_id: None,
+            provenance: vec!["model.yaml".into()],
+        },
+    );
+    snap.policies.insert(
+        "p.native".into(),
+        PolicyDef {
+            id: "p.native".into(),
+            resource: "entity:sales.order".into(),
+            fields: Vec::new(),
+            actions: vec!["read".into(), "write".into()],
+            effect: PolicyEffect::Allow,
+            roles: vec!["clerk".into()],
+            condition: Some(SemanticExpr(serde_json::json!({
+                "op": "eq",
+                "args": [
+                    { "op": "field", "ref": "entity:sales.order#id" },
+                    { "op": "literal", "value": "1" }
+                ]
+            }))),
+            mask: None,
+            lane: Some(RlsLane::NativeRls),
+            extension_id: None,
+            provenance: vec!["model.yaml".into()],
+        },
+    );
+
+    let attestation = NativeRlsAttestation::new(Dialect::Pg, ["p.native"])
+        .with_relation("orders")
+        .with_provenance(["deployment:pg-rls"]);
+    let matrix = build_policy_audit_matrix(&snap, Dialect::Pg, Some(&attestation));
+    assert_eq!(matrix.snapshot_id, "snap_test");
+    assert_eq!(matrix.dialect, Dialect::Pg);
+    assert_eq!(matrix.entries.len(), 3);
+    assert_eq!(matrix.semantic_filter_count, 2);
+    assert_eq!(matrix.native_rls_count, 1);
+    assert_eq!(matrix.fail_closed_count, 0);
+    assert_eq!(matrix.masked_count, 1);
+    assert_eq!(matrix.row_condition_count, 2);
+    assert_eq!(matrix.field_policy_count, 1);
+    assert_eq!(matrix.lanes.len(), 4);
+    let native = matrix.entries.iter().find(|e| e.policy_id == "p.native").unwrap();
+    assert_eq!(native.requested_lane, Some(RlsLane::NativeRls));
+    assert_eq!(native.effective_lane, Some(RlsLane::NativeRls));
+    assert!(native.attested && !native.fail_closed && native.reason.is_none());
+    let masked = matrix.entries.iter().find(|e| e.policy_id == "p.mask").unwrap();
+    assert_eq!(masked.mask_kind.as_deref(), Some("redact"));
+    assert_eq!(masked.effective_lane, Some(RlsLane::SemanticFilter));
+    assert!(!masked.attested && !masked.fail_closed);
+
+    // Missing attestation fails the native policy closed in the audit matrix.
+    let matrix = build_policy_audit_matrix(&snap, Dialect::Pg, None);
+    let native = matrix.entries.iter().find(|e| e.policy_id == "p.native").unwrap();
+    assert!(native.fail_closed);
+    assert_eq!(native.effective_lane, None);
+    assert!(native.reason.as_deref().unwrap_or("").contains("attestation"));
+    assert_eq!(matrix.fail_closed_count, 1);
+    assert_eq!(matrix.native_rls_count, 0);
+
+    // Non-PG dialect fails native lane closed as unsupported.
+    let sqlite_att = NativeRlsAttestation::new(Dialect::Sqlite, ["p.native"])
+        .with_relation("orders");
+    let matrix = build_policy_audit_matrix(&snap, Dialect::Sqlite, Some(&sqlite_att));
+    let native = matrix.entries.iter().find(|e| e.policy_id == "p.native").unwrap();
+    assert!(native.fail_closed);
+    assert!(native.reason.as_deref().unwrap_or("").contains("unsupported for dialect"));
+    assert_eq!(matrix.fail_closed_count, 1);
+}
