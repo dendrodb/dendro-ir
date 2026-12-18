@@ -1825,3 +1825,64 @@ fn nested_aggregate_collection_resolves_multi_hop_path_and_join_chain() {
     assert_eq!(body.join_chain[1].join_id, "collection:notes");
     assert_eq!(body.join_chain[1].parent.as_deref(), Some("collection:lines"));
 }
+
+
+#[test]
+fn rls_deployment_plan_contract_is_structured_and_roundtrips() {
+    let condition = SemanticExpr(serde_json::json!({
+        "op": "eq",
+        "args": [
+            { "op": "field", "ref": "entity:sales.order#tenant_id" },
+            { "op": "literal", "value": 42 }
+        ]
+    }));
+    let plan = RlsDeploymentPlan {
+        snapshot_id: "snap_rls".into(),
+        dialect: Dialect::Pg,
+        tables: vec![RlsDeploymentTable {
+            relation: "orders".into(),
+            enable_row_security: true,
+            force_row_security: true,
+            policy_ids: vec!["p.row".into()],
+        }],
+        statements: vec![
+            RlsDeploymentStatement {
+                policy_name: "dendro_rls_base".into(),
+                entity_id: "sales.order".into(),
+                relation: "orders".into(),
+                command: RlsDeploymentCommand::All,
+                mode: RlsDeploymentMode::Permissive,
+                roles: Vec::new(),
+                using_predicate: Some(SemanticExpr(serde_json::json!({
+                    "op": "literal", "value": true
+                }))),
+                check_predicate: Some(SemanticExpr(serde_json::json!({
+                    "op": "literal", "value": true
+                }))),
+                source_policy_id: None,
+            },
+            RlsDeploymentStatement {
+                policy_name: "dendro_rls_p_row".into(),
+                entity_id: "sales.order".into(),
+                relation: "orders".into(),
+                command: RlsDeploymentCommand::Select,
+                mode: RlsDeploymentMode::Restrictive,
+                roles: vec!["clerk".into()],
+                using_predicate: Some(condition),
+                check_predicate: None,
+                source_policy_id: Some("p.row".into()),
+            },
+        ],
+        source_policy_ids: vec!["p.row".into()],
+    };
+    let json = serde_json::to_string(&plan).expect("serialize plan");
+    let decoded: RlsDeploymentPlan = serde_json::from_str(&json).expect("deserialize plan");
+    assert_eq!(decoded, plan);
+    assert_eq!(RlsDeploymentCommand::All.as_str(), "all");
+    assert_eq!(RlsDeploymentCommand::Select.as_str(), "select");
+    assert_eq!(RlsDeploymentCommand::Insert.as_str(), "insert");
+    assert_eq!(RlsDeploymentCommand::Update.as_str(), "update");
+    assert_eq!(RlsDeploymentCommand::Delete.as_str(), "delete");
+    assert_eq!(RlsDeploymentMode::Permissive.as_str(), "permissive");
+    assert_eq!(RlsDeploymentMode::Restrictive.as_str(), "restrictive");
+}

@@ -871,6 +871,97 @@ pub enum RlsLane {
     NativeRls,
 }
 
+/// PostgreSQL native RLS deployment command projected from semantic policy
+/// actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RlsDeploymentCommand {
+    All,
+    Select,
+    Insert,
+    Update,
+    Delete,
+}
+
+impl RlsDeploymentCommand {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Select => "select",
+            Self::Insert => "insert",
+            Self::Update => "update",
+            Self::Delete => "delete",
+        }
+    }
+}
+
+/// PostgreSQL policy mode used to faithfully map semantic AND-combined row
+/// policies: semantic allow/deny policies are emitted as restrictive policies
+/// on top of one permissive `USING (TRUE)` baseline per physical relation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RlsDeploymentMode {
+    Permissive,
+    Restrictive,
+}
+
+impl RlsDeploymentMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Permissive => "permissive",
+            Self::Restrictive => "restrictive",
+        }
+    }
+}
+
+/// One structured database-side native RLS DDL statement projected from a
+/// semantic snapshot.  Conditions remain structured IR expressions until the
+/// dendro-parse projection renderer lowers them to SQL.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RlsDeploymentStatement {
+    pub policy_name: String,
+    /// Root entity id used to resolve binding/column mappings for predicates.
+    pub entity_id: String,
+    /// Physical relation (`schema.table` or `table`).
+    pub relation: String,
+    pub command: RlsDeploymentCommand,
+    pub mode: RlsDeploymentMode,
+    /// Empty means PUBLIC in PostgreSQL.
+    #[serde(default)]
+    pub roles: Vec<String>,
+    #[serde(default)]
+    pub using_predicate: Option<SemanticExpr>,
+    #[serde(default)]
+    pub check_predicate: Option<SemanticExpr>,
+    #[serde(default)]
+    pub source_policy_id: Option<String>,
+}
+
+/// Per-relation security enablement flags in an RLS deployment plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RlsDeploymentTable {
+    pub relation: String,
+    pub enable_row_security: bool,
+    pub force_row_security: bool,
+    #[serde(default)]
+    pub policy_ids: Vec<String>,
+}
+
+/// Explicit opt-in PostgreSQL native RLS deployment projection.  Building or
+/// applying this plan is never part of snapshot sync/activation; callers must
+/// request the projection and execute the rendered DDL explicitly.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RlsDeploymentPlan {
+    pub snapshot_id: String,
+    pub dialect: Dialect,
+    #[serde(default)]
+    pub tables: Vec<RlsDeploymentTable>,
+    #[serde(default)]
+    pub statements: Vec<RlsDeploymentStatement>,
+    #[serde(default)]
+    pub source_policy_ids: Vec<String>,
+}
+
 /// Per-dialect native RLS capability matrix row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RlsLaneCapability {

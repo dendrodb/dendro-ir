@@ -181,6 +181,37 @@ entity BindingDef {
 
 value RlsLane { kind: semantic_filter | native_rls }
 
+value RlsDeploymentCommand { kind: all | select | insert | update | delete }
+
+value RlsDeploymentMode { kind: permissive | restrictive }
+
+entity RlsDeploymentStatement {
+    policy_name: String
+    entity_id: String
+    relation: String
+    command: RlsDeploymentCommand
+    mode: RlsDeploymentMode
+    roles: List<String>
+    using_predicate: SemanticExpr?
+    check_predicate: SemanticExpr?
+    source_policy_id: String?
+}
+
+entity RlsDeploymentTable {
+    relation: String
+    enable_row_security: Boolean
+    force_row_security: Boolean
+    policy_ids: List<String>
+}
+
+entity RlsDeploymentPlan {
+    snapshot_id: String
+    dialect: String
+    tables: List<RlsDeploymentTable>
+    statements: List<RlsDeploymentStatement>
+    source_policy_ids: List<String>
+}
+
 entity FieldMaskDef {
     kind: String
     replacement: String?
@@ -296,6 +327,7 @@ entity SemanticCatalogSnapshot {
     native_rls_attestations: List<NativeRlsAttestation>
     rls_lane_resolutions: List<RlsLaneResolution>
     policy_audit_matrices: List<PolicyAuditMatrix>
+    rls_deployment_plans: List<RlsDeploymentPlan>
     types: List<SemanticTypeDef>
     provenance: List<String>
 }
@@ -860,6 +892,43 @@ rule CollectionColumnHasPhysicalMapping {
     when: column: ResolvedSemanticCollectionColumn.created
     ensures: column.field_id != "" and column.logical_name != "" and
         column.physical_column != ""
+}
+
+rule RlsDeploymentStatementHasTargetAndClauses {
+    when: statement: RlsDeploymentStatement.created
+    ensures: statement.policy_name != "" and statement.entity_id != "" and
+        statement.relation != "" and
+        (statement.command = all or statement.command = select or
+         statement.command = insert or statement.command = update or
+         statement.command = delete) and
+        (statement.mode = permissive or statement.mode = restrictive) and
+        (statement.command = all implies (statement.using_predicate != null and
+         statement.check_predicate != null)) and
+        (statement.command = select or statement.command = delete or
+         statement.using_predicate != null or statement.using_predicate = null) and
+        (statement.command = insert or statement.command = update or
+         statement.check_predicate != null or statement.check_predicate = null)
+}
+
+rule RlsDeploymentTableHasSecurityEnablement {
+    when: table: RlsDeploymentTable.created
+    ensures: table.relation != "" and
+        (table.enable_row_security = true or table.enable_row_security = false) and
+        (table.force_row_security = true or table.force_row_security = false) and
+        table.policy_ids.count >= 0
+}
+
+rule RlsDeploymentPlanIsPostgresProjection {
+    when: plan: RlsDeploymentPlan.created
+    ensures: plan.snapshot_id != "" and plan.dialect = "pg" and
+        plan.tables.count >= 0 and plan.statements.count >= 0 and
+        plan.source_policy_ids.count >= 0
+}
+
+rule RlsDeploymentStatementRoleListIsOptional {
+    when: statement: RlsDeploymentStatement.created
+    ensures: statement.roles.count >= 0 and
+        (statement.source_policy_id = null or statement.source_policy_id != "")
 }
 
 rule PolicyAuditEntryCarriesEnforcementState {

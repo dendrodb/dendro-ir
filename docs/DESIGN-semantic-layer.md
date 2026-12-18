@@ -877,6 +877,17 @@ members:
   requested/effective lane、attested、fail_closed/reason 与 provenance；native_rls
   按目标 dialect 能力与显式 attestation（含绑定物理关系）解析，无法解析时记入
   `fail_closed_count` 并保留原因（不静默降级为 semantic_filter）。
+- 数据库原生 RLS 部署 DDL 投影：`RlsDeploymentPlan { snapshot_id, dialect, tables:
+  RlsDeploymentTable[], statements: RlsDeploymentStatement[], source_policy_ids }`
+  把 `lane: native_rls` 行策略显式投影为结构化部署计划（`RlsDeploymentCommand =
+  all|select|insert|update|delete`，`RlsDeploymentMode = permissive|restrictive`，
+  语句携带 policy_name/entity_id/physical relation/roles/using_predicate/
+  check_predicate/source_policy_id；谓词保持结构化 `SemanticExpr`）。计划由调用方
+  显式请求生成（非 sync/activation 副作用）；PG 之外方言 fail-closed；语义 AND 组合
+  映射为每 relation 一条 permissive `TRUE` baseline + 每条 policy 的 restrictive
+  policy（allow 条件 C / deny 条件 NOT(C)，write 动作展开 insert/update/delete），
+  semantic roles 直接映射 PG role（空为 PUBLIC）。DDL SQL lowering 由 dendro-parse
+  渲染，执行经显式 executor 契约完成，不执行隐式 DDL。
 
 ## 8. Policy 与字段/行权限
 
@@ -1044,7 +1055,8 @@ scope active/epoch 指针、写前 journal + 原子 rename 提交点与崩溃恢
 - 数据库元数据表适配层（由应用通过 `SqlMetaStore + SemanticSqlExecutor` 对接具体
   连接/事务）；无 driver 的参考存储、多 scope/tenant active 管理与审计及共享
   `dendro-semantic`/`dendro-cli` 命令已由 `dendro-semantic` 的
-  `SemanticStorageAdapter` 实现；
+  `SemanticStorageAdapter` 实现（原生 RLS 部署 DDL 投影已由显式
+  `RlsDeploymentPlan` + parser 渲染/executor 契约提供，仍不执行隐式 DDL）；
 - 语义 View/字段的独立显式物化/导出投影与数据迁移工具；
 - OQL/BO API 展开、draft、状态机、事务/级联删除策略（由 Aggregate 运行时规范另行定义）。
 
