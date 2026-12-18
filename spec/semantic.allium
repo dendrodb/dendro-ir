@@ -151,6 +151,7 @@ entity BindingJoinColumnPair {
 
 entity BindingJoinDef {
     id: String
+    parent: String?
     relation: String
     kind: BindingJoinKind
     on: List<BindingJoinColumnPair>
@@ -301,6 +302,7 @@ entity SemanticCatalogSnapshot {
 
 entity ResolvedColumnJoin {
     join_id: String
+    parent: String?
     relation: String
     kind: BindingJoinKind
     on: List<BindingJoinColumnPair>
@@ -313,6 +315,7 @@ entity ResolvedCompositeMember {
     physical_column: String?
     json_path: String?
     join: ResolvedColumnJoin?
+    join_chain: List<ResolvedColumnJoin>
     members: List<ResolvedCompositeMember>
 }
 
@@ -343,6 +346,16 @@ entity ResolvedSemanticCollectionColumn {
     extension_id: String?
 }
 
+entity ResolvedCollectionHop {
+    collection: String
+    member_entity: String
+    binding_id: String?
+    physical_relation: String
+    member_columns: List<String>
+    parent_fields: List<String>
+    parent_columns: List<String>
+}
+
 entity ResolvedSemanticCollection {
     name: String
     member_entity: String
@@ -351,6 +364,7 @@ entity ResolvedSemanticCollection {
     member_columns: List<String>
     parent_fields: List<String>
     parent_columns: List<String>
+    hops: List<ResolvedCollectionHop>
     columns: List<ResolvedSemanticCollectionColumn>
 }
 
@@ -753,7 +767,20 @@ rule BindingHasPhysicalRelation {
 
 rule BindingJoinHasPhysicalRelationAndOn {
     when: join: BindingJoinDef.created
-    ensures: join.id != "" and join.relation != "" and join.on.count >= 1
+    ensures: join.id != "" and join.relation != "" and join.on.count >= 1 and
+        (join.parent = null or join.parent != join.id)
+}
+
+rule ResolvedCollectionHopCarriesJoinColumns {
+    when: hop: ResolvedCollectionHop.created
+    ensures: hop.collection != "" and hop.member_entity != "" and
+        hop.member_columns.count = hop.parent_columns.count
+}
+
+rule ResolvedColumnJoinParentIsOptional {
+    when: join: ResolvedColumnJoin.created
+    ensures: join.join_id != "" and
+        (join.parent = null or join.parent != join.join_id)
 }
 
 rule ResolvedColumnJoinIsResolved {
@@ -820,7 +847,13 @@ rule ResolvedCollectionHasColumns {
     when: collection: ResolvedSemanticCollection.created
     ensures: collection.name != "" and collection.member_columns.count >= 0 and
         collection.parent_fields.count >= 0 and
-        collection.member_columns.count = collection.parent_columns.count
+        collection.member_columns.count = collection.parent_columns.count and
+        collection.hops.count >= 0
+}
+
+rule ResolvedColumnJoinChainIsOrdered {
+    when: column: ResolvedSemanticColumn.created
+    ensures: column.join_chain.count >= 0
 }
 
 rule CollectionColumnHasPhysicalMapping {

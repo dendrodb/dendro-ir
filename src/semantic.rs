@@ -463,6 +463,11 @@ pub struct BindingJoinColumnPair {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BindingJoinDef {
     pub id: String,
+    /// Optional parent join id whose joined relation supplies the `on.left`
+    /// columns.  `None` joins from the Binding's base relation.  This enables
+    /// deterministic multi-hop Binding join chains.
+    #[serde(default)]
+    pub parent: Option<String>,
     pub relation: String,
     #[serde(default)]
     pub kind: BindingJoinKind,
@@ -1815,6 +1820,10 @@ pub enum ResolvedColumnKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResolvedColumnJoin {
     pub join_id: String,
+    /// Parent resolved join id whose relation supplies `on.left`; `None`
+    /// means the base scan relation.
+    #[serde(default)]
+    pub parent: Option<String>,
     pub relation: TableName,
     #[serde(default)]
     pub kind: BindingJoinKind,
@@ -1861,6 +1870,10 @@ pub struct ResolvedSemanticColumn {
     /// is a column on the joined relation.
     #[serde(default)]
     pub join: Option<ResolvedColumnJoin>,
+    /// Full ordered join chain for nested collection/joined columns (empty
+    /// for ordinary single-join fields).
+    #[serde(default)]
+    pub join_chain: Vec<ResolvedColumnJoin>,
     /// Recursive composite member bindings for struct-typed fields.
     #[serde(default)]
     pub members: BTreeMap<String, ResolvedCompositeMember>,
@@ -1902,6 +1915,28 @@ pub struct ResolvedSemanticCollectionColumn {
     pub extension_id: Option<String>,
 }
 
+/// One hop of a root-to-member aggregate relation path.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedCollectionHop {
+    /// Canonical member collection name for this hop.
+    pub collection: String,
+    /// Owning member entity reference.
+    pub member_entity: String,
+    #[serde(default)]
+    pub binding_id: Option<String>,
+    pub physical_relation: TableName,
+    /// Member-side physical join columns, in join-pair order.
+    #[serde(default)]
+    pub member_columns: Vec<String>,
+    /// Parent-side canonical field references (root for hop 0, previous member
+    /// entity for deeper hops).
+    #[serde(default)]
+    pub parent_fields: Vec<String>,
+    /// Parent-side physical join columns aligned with `member_columns`.
+    #[serde(default)]
+    pub parent_columns: Vec<String>,
+}
+
 /// One owned aggregate member collection resolved for a view's
 /// `count(collection)` expressions and collection-field expansion joins.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1921,6 +1956,10 @@ pub struct ResolvedSemanticCollection {
     /// Root-side physical join columns aligned with `member_columns`.
     #[serde(default)]
     pub parent_columns: Vec<String>,
+    /// Full root-to-member relation path; single-hop collections contain one
+    /// entry matching the legacy fields above.
+    #[serde(default)]
+    pub hops: Vec<ResolvedCollectionHop>,
     /// Plain physical member fields available for view expansion.
     #[serde(default)]
     pub columns: Vec<ResolvedSemanticCollectionColumn>,
@@ -2433,6 +2472,7 @@ impl SemanticCatalogSnapshot {
         }
         Ok(Some(ResolvedColumnJoin {
             join_id: join_id.to_string(),
+            parent: definition.parent.clone(),
             relation: definition.relation_table_name(),
             kind: definition.kind,
             on: definition.on.clone(),
@@ -2709,6 +2749,7 @@ impl SemanticCatalogSnapshot {
                     }
                     Some(ResolvedColumnJoin {
                         join_id: join_id.to_string(),
+                        parent: def.parent.clone(),
                         relation: def.relation_table_name(),
                         kind: def.kind,
                         on: def.on.clone(),
@@ -2779,6 +2820,7 @@ impl SemanticCatalogSnapshot {
                 expr,
                 json_path,
                 join,
+                join_chain: Vec::new(),
                 members,
                 type_name: field.type_name.clone(),
                 kind: column_kind,
@@ -2833,6 +2875,180 @@ impl SemanticCatalogSnapshot {
         })
     }
 
+    fn parse_typed_field_ref<'a>(reference: &'a str) -> Option<(&'a str, &'a str, &'a str)> {
+        let (kind, rest) = reference.split_once(':')?;
+        let (owner, field) = rest.split_once('#')?;
+        if owner.is_empty() || field.is_empty() {
+            return None;
+        }
+        Some((kind, owner, field))
+    }
+
+    fn resolve_collection_hop(
+        &self,
+        label: &str,
+        member: &AggregateMemberDef,
+        parent_entity_id: &str,
+        parent_binding: &BindingDef,
+        dialect: Dialect,
+    ) -> MetaResult<ResolvedCollectionHop> {
+        let member_entity_id = member
+            .entity
+            .strip_prefix("entity:")
+            .unwrap_or(&member.entity);
+        if !self.entities.contains_key(member_entity_id) {
+            return Err(MetaError::new(format!(
+                "collection `{label}` member entity `{member_entity_id}` does not exist"
+            )));
+        }
+        let Some(member_binding) = self.binding_for_entity(member_entity_id, dialect)? else {
+            return Err(MetaError::new(format!(
+                "collection `{label}` member entity `{member_entity_id}` has no binding for dialect {}",
+                dialect.name()
+            )));
+        };
+        if member.join.member_fields.is_empty()
+            || member.join.member_fields.len() != member.join.parent_fields.len()
+        {
+            return Err(MetaError::new(format!(
+                "collection `{label}` join requires equal non-empty member/parent fields"
+            )));
+        }
+        let mut member_columns = Vec::new();
+        let mut parent_fields = Vec::new();
+        let mut parent_columns = Vec::new();
+        for (member_ref, parent_ref) in member
+            .join
+            .member_fields
+            .iter()
+            .zip(&member.join.parent_fields)
+        {
+            let Some((kind, owner, field_name)) = Self::parse_typed_field_ref(member_ref) else {
+                return Err(MetaError::new(format!(
+                    "collection `{label}` member field reference `{member_ref}` must use <kind>:<id>#<field>"
+                )));
+            };
+            match kind {
+                "entity" if owner == member_entity_id => {}
+                "entity" => {
+                    return Err(MetaError::new(format!(
+                        "collection `{label}` member field `{member_ref}` must reference member entity `{member_entity_id}`"
+                    )))
+                }
+                "extension" => {
+                    let Some(extension) = self.extensions.get(owner) else {
+                        return Err(MetaError::new(format!(
+                            "collection `{label}` member field `{member_ref}` references unknown extension `{owner}`"
+                        )));
+                    };
+                    if extension.target != format!("entity:{member_entity_id}") {
+                        return Err(MetaError::new(format!(
+                            "collection `{label}` member field `{member_ref}` extension does not target `{member_entity_id}`"
+                        )));
+                    }
+                }
+                other => {
+                    return Err(MetaError::new(format!(
+                        "collection `{label}` member field `{member_ref}` has unsupported kind `{other}`"
+                    )))
+                }
+            }
+            let Some(field) = self.find_entity_field_def(member_entity_id, field_name) else {
+                return Err(MetaError::new(format!(
+                    "collection `{label}` member field `{member_ref}` does not resolve"
+                )));
+            };
+            let Some(mapping) = Self::binding_field_for(member_binding, field) else {
+                return Err(MetaError::new(format!(
+                    "collection `{label}` member binding `{}` does not map field `{}`",
+                    member_binding.id, field.id
+                )));
+            };
+            if mapping.expr.is_some() || mapping.json_path.is_some() {
+                return Err(MetaError::new(format!(
+                    "collection `{label}` member join field `{}` must map to a plain physical column",
+                    field.id
+                )));
+            }
+            let Some(column) = mapping.physical_column() else {
+                return Err(MetaError::new(format!(
+                    "collection `{label}` member binding `{}` has no physical column for field `{}`",
+                    member_binding.id, field.id
+                )));
+            };
+            member_columns.push(column.to_string());
+
+            let Some((pkind, powner, pfield_name)) = Self::parse_typed_field_ref(parent_ref) else {
+                return Err(MetaError::new(format!(
+                    "collection `{label}` parent field reference `{parent_ref}` must use <kind>:<id>#<field>"
+                )));
+            };
+            match pkind {
+                "entity" if powner == parent_entity_id => {}
+                "entity" => {
+                    return Err(MetaError::new(format!(
+                        "collection `{label}` parent field `{parent_ref}` must reference parent entity `{parent_entity_id}`"
+                    )))
+                }
+                "extension" => {
+                    let Some(extension) = self.extensions.get(powner) else {
+                        return Err(MetaError::new(format!(
+                            "collection `{label}` parent field `{parent_ref}` references unknown extension `{powner}`"
+                        )));
+                    };
+                    if extension.target != format!("entity:{parent_entity_id}") {
+                        return Err(MetaError::new(format!(
+                            "collection `{label}` parent field `{parent_ref}` extension does not target `{parent_entity_id}`"
+                        )));
+                    }
+                }
+                other => {
+                    return Err(MetaError::new(format!(
+                        "collection `{label}` parent field `{parent_ref}` has unsupported kind `{other}`"
+                    )))
+                }
+            }
+            let Some(parent_field) = self.find_entity_field_def(parent_entity_id, pfield_name)
+            else {
+                return Err(MetaError::new(format!(
+                    "collection `{label}` parent field `{parent_ref}` does not resolve"
+                )));
+            };
+            let Some(parent_mapping) = Self::binding_field_for(parent_binding, parent_field) else {
+                return Err(MetaError::new(format!(
+                    "collection `{label}` parent binding `{}` does not map field `{}`",
+                    parent_binding.id, parent_field.id
+                )));
+            };
+            if parent_mapping.expr.is_some() || parent_mapping.json_path.is_some() {
+                return Err(MetaError::new(format!(
+                    "collection `{label}` parent join field `{}` must map to a plain physical column",
+                    parent_field.id
+                )));
+            }
+            let Some(parent_column) = parent_mapping.physical_column() else {
+                return Err(MetaError::new(format!(
+                    "collection `{label}` parent binding `{}` has no physical column for field `{}`",
+                    parent_binding.id, parent_field.id
+                )));
+            };
+            parent_columns.push(parent_column.to_string());
+            parent_fields.push(format!("entity:{parent_entity_id}#{}", parent_field.id));
+        }
+        Ok(ResolvedCollectionHop {
+            collection: member
+                .collection
+                .clone()
+                .unwrap_or_else(|| label.to_string()),
+            member_entity: member.entity.clone(),
+            binding_id: Some(member_binding.id.clone()),
+            physical_relation: member_binding.relation_table_name(),
+            member_columns,
+            parent_fields,
+            parent_columns,
+        })
+    }
+
     fn resolve_view_collections(
         &self,
         view: &ViewDef,
@@ -2856,16 +3072,6 @@ impl SemanticCatalogSnapshot {
                     collect_names(arg, out);
                 }
             }
-        }
-        fn parse_typed_field_ref<'a>(
-            reference: &'a str,
-        ) -> Option<(&'a str, &'a str, &'a str)> {
-            let (kind, rest) = reference.split_once(':')?;
-            let (owner, field) = rest.split_once('#')?;
-            if owner.is_empty() || field.is_empty() {
-                return None;
-            }
-            Some((kind, owner, field))
         }
         let mut names = BTreeSet::new();
         for field in &view.fields {
@@ -2918,12 +3124,14 @@ impl SemanticCatalogSnapshot {
             )));
         }
         let mut members: BTreeMap<String, &AggregateMemberDef> = BTreeMap::new();
+        let mut members_by_entity: BTreeMap<String, &AggregateMemberDef> = BTreeMap::new();
         for member in &aggregate.members {
             if let Some(collection) = &member.collection {
                 members
                     .entry(collection.to_ascii_lowercase())
                     .or_insert(member);
             }
+            members_by_entity.entry(member.entity.clone()).or_insert(member);
         }
         for extension in self.extensions.values() {
             if extension.target != format!("aggregate:{aggregate_id}") {
@@ -2935,6 +3143,7 @@ impl SemanticCatalogSnapshot {
                         .entry(collection.to_ascii_lowercase())
                         .or_insert(member);
                 }
+                members_by_entity.entry(member.entity.clone()).or_insert(member);
             }
         }
         for path in &path_candidates {
@@ -2969,166 +3178,97 @@ impl SemanticCatalogSnapshot {
             })?;
         let mut out = Vec::new();
         for name in names {
-            let Some(member) = members.get(&name.to_ascii_lowercase()) else {
+            let Some(target_member) = members.get(&name.to_ascii_lowercase()) else {
                 return Err(MetaError::new(format!(
                     "view `{}` references unknown aggregate collection `{name}`",
                     view.id
                 )));
             };
-            let member_entity_id = member
-                .entity
+            let mut chain: Vec<&AggregateMemberDef> = vec![*target_member];
+            let mut visited = BTreeSet::new();
+            visited.insert(target_member.entity.clone());
+            loop {
+                let current = *chain.last().expect("chain non-empty");
+                let parent_ref = current
+                    .parent
+                    .as_deref()
+                    .unwrap_or(aggregate.root.as_str());
+                if parent_ref == aggregate.root {
+                    break;
+                }
+                if parent_ref.is_empty() {
+                    return Err(MetaError::new(format!(
+                        "collection `{name}` parent is empty"
+                    )));
+                }
+                let Some(parent_member) = members_by_entity.get(parent_ref) else {
+                    return Err(MetaError::new(format!(
+                        "collection `{name}` parent `{parent_ref}` is not a declared aggregate member"
+                    )));
+                };
+                if !visited.insert(parent_member.entity.clone()) {
+                    return Err(MetaError::new(format!(
+                        "collection `{name}` member parent cycle at `{}`",
+                        parent_member.entity
+                    )));
+                }
+                chain.push(*parent_member);
+                if chain.len() > 32 {
+                    return Err(MetaError::new(format!(
+                        "collection `{name}` relation path exceeds 32 hops"
+                    )));
+                }
+            }
+            chain.reverse();
+            let mut hops = Vec::with_capacity(chain.len());
+            for (index, hop_member) in chain.iter().enumerate() {
+                let parent_entity_id = if index == 0 {
+                    root_id.to_string()
+                } else {
+                    let parent_ref = &chain[index - 1].entity;
+                    parent_ref
+                        .strip_prefix("entity:")
+                        .unwrap_or(parent_ref)
+                        .to_string()
+                };
+                let parent_binding = if index == 0 {
+                    root_binding
+                } else {
+                    self.binding_for_entity(&parent_entity_id, dialect)?
+                        .ok_or_else(|| {
+                            MetaError::new(format!(
+                                "collection `{name}` parent entity `{parent_entity_id}` has no binding for dialect {}",
+                                dialect.name()
+                            ))
+                        })?
+                };
+                hops.push(self.resolve_collection_hop(
+                    &name,
+                    hop_member,
+                    &parent_entity_id,
+                    parent_binding,
+                    dialect,
+                )?);
+            }
+            let final_hop = hops
+                .last()
+                .cloned()
+                .ok_or_else(|| MetaError::new(format!("collection `{name}` has empty relation path")))?;
+            let member_entity_id = final_hop
+                .member_entity
                 .strip_prefix("entity:")
-                .unwrap_or(&member.entity);
-            if !self.entities.contains_key(member_entity_id) {
-                return Err(MetaError::new(format!(
-                    "collection `{name}` member entity `{member_entity_id}` does not exist"
-                )));
-            }
-            if member
-                .parent
-                .as_deref()
-                .is_some_and(|parent| parent != aggregate.root)
-            {
-                return Err(MetaError::new(format!(
-                    "collection `{name}` uses a non-root parent; correlated collection counts over nested members are not supported"
-                )));
-            }
-            let Some(member_binding) = self.binding_for_entity(member_entity_id, dialect)? else {
-                return Err(MetaError::new(format!(
-                    "collection `{name}` member entity `{member_entity_id}` has no binding for dialect {}",
-                    dialect.name()
-                )));
-            };
-            if member.join.member_fields.is_empty()
-                || member.join.member_fields.len() != member.join.parent_fields.len()
-            {
-                return Err(MetaError::new(format!(
-                    "collection `{name}` join requires equal non-empty member/parent fields"
-                )));
-            }
-            let mut member_columns = Vec::new();
-            let mut parent_fields = Vec::new();
-            let mut parent_columns = Vec::new();
-            for (member_ref, parent_ref) in member
-                .join
-                .member_fields
-                .iter()
-                .zip(&member.join.parent_fields)
-            {
-                let Some((kind, owner, field_name)) = parse_typed_field_ref(member_ref) else {
-                    return Err(MetaError::new(format!(
-                        "collection `{name}` member field reference `{member_ref}` must use <kind>:<id>#<field>"
-                    )));
-                };
-                match kind {
-                    "entity" if owner == member_entity_id => {}
-                    "entity" => {
-                        return Err(MetaError::new(format!(
-                            "collection `{name}` member field `{member_ref}` must reference member entity `{member_entity_id}`"
-                        )))
-                    }
-                    "extension" => {
-                        let Some(extension) = self.extensions.get(owner) else {
-                            return Err(MetaError::new(format!(
-                                "collection `{name}` member field `{member_ref}` references unknown extension `{owner}`"
-                            )));
-                        };
-                        if extension.target != format!("entity:{member_entity_id}") {
-                            return Err(MetaError::new(format!(
-                                "collection `{name}` member field `{member_ref}` extension does not target `{member_entity_id}`"
-                            )));
-                        }
-                    }
-                    other => {
-                        return Err(MetaError::new(format!(
-                            "collection `{name}` member field `{member_ref}` has unsupported kind `{other}`"
-                        )))
-                    }
-                }
-                let Some(field) = self.find_entity_field_def(member_entity_id, field_name) else {
-                    return Err(MetaError::new(format!(
-                        "collection `{name}` member field `{member_ref}` does not resolve"
-                    )));
-                };
-                let Some(mapping) = Self::binding_field_for(member_binding, field) else {
-                    return Err(MetaError::new(format!(
-                        "collection `{name}` member binding `{}` does not map field `{}`",
-                        member_binding.id, field.id
-                    )));
-                };
-                if mapping.expr.is_some() || mapping.json_path.is_some() {
-                    return Err(MetaError::new(format!(
-                        "collection `{name}` member join field `{}` must map to a plain physical column",
-                        field.id
-                    )));
-                }
-                let Some(column) = mapping.physical_column() else {
-                    return Err(MetaError::new(format!(
-                        "collection `{name}` member binding `{}` has no physical column for field `{}`",
-                        member_binding.id, field.id
-                    )));
-                };
-                member_columns.push(column.to_string());
-
-                let Some((pkind, powner, pfield_name)) = parse_typed_field_ref(parent_ref) else {
-                    return Err(MetaError::new(format!(
-                        "collection `{name}` parent field reference `{parent_ref}` must use <kind>:<id>#<field>"
-                    )));
-                };
-                match pkind {
-                    "entity" if powner == root_id => {}
-                    "entity" => {
-                        return Err(MetaError::new(format!(
-                            "collection `{name}` parent field `{parent_ref}` must reference aggregate root `{root_id}`"
-                        )))
-                    }
-                    "extension" => {
-                        let Some(extension) = self.extensions.get(powner) else {
-                            return Err(MetaError::new(format!(
-                                "collection `{name}` parent field `{parent_ref}` references unknown extension `{powner}`"
-                            )));
-                        };
-                        if extension.target != format!("entity:{root_id}") {
-                            return Err(MetaError::new(format!(
-                                "collection `{name}` parent field `{parent_ref}` extension does not target root `{root_id}`"
-                            )));
-                        }
-                    }
-                    other => {
-                        return Err(MetaError::new(format!(
-                            "collection `{name}` parent field `{parent_ref}` has unsupported kind `{other}`"
-                        )))
-                    }
-                }
-                let Some(parent_field) = self.find_entity_field_def(root_id, pfield_name) else {
-                    return Err(MetaError::new(format!(
-                        "collection `{name}` parent field `{parent_ref}` does not resolve"
-                    )));
-                };
-                let Some(parent_mapping) = Self::binding_field_for(root_binding, parent_field)
-                else {
-                    return Err(MetaError::new(format!(
-                        "collection `{name}` parent binding `{}` does not map field `{}`",
-                        root_binding.id, parent_field.id
-                    )));
-                };
-                if parent_mapping.expr.is_some() || parent_mapping.json_path.is_some() {
-                    return Err(MetaError::new(format!(
-                        "collection `{name}` parent join field `{}` must map to a plain physical column",
-                        parent_field.id
-                    )));
-                }
-                let Some(parent_column) = parent_mapping.physical_column() else {
-                    return Err(MetaError::new(format!(
-                        "collection `{name}` parent binding `{}` has no physical column for field `{}`",
-                        root_binding.id, parent_field.id
-                    )));
-                };
-                parent_columns.push(parent_column.to_string());
-                parent_fields.push(format!("entity:{root_id}#{}", parent_field.id));
-            }
+                .unwrap_or(&final_hop.member_entity)
+                .to_string();
+            let member_binding = self
+                .binding_for_entity(&member_entity_id, dialect)?
+                .ok_or_else(|| {
+                    MetaError::new(format!(
+                        "collection `{name}` member entity `{member_entity_id}` has no binding for dialect {}",
+                        dialect.name()
+                    ))
+                })?;
             let mut columns = Vec::new();
-            for (field, _kind) in self.entity_fields(member_entity_id) {
+            for (field, _kind) in self.entity_fields(&member_entity_id) {
                 if field.derived.is_some() {
                     continue;
                 }
@@ -3154,12 +3294,13 @@ impl SemanticCatalogSnapshot {
             }
             out.push(ResolvedSemanticCollection {
                 name: name.clone(),
-                member_entity: member.entity.clone(),
-                binding_id: Some(member_binding.id.clone()),
-                physical_relation: member_binding.relation_table_name(),
-                member_columns,
-                parent_fields,
-                parent_columns,
+                member_entity: final_hop.member_entity.clone(),
+                binding_id: final_hop.binding_id.clone(),
+                physical_relation: final_hop.physical_relation.clone(),
+                member_columns: final_hop.member_columns.clone(),
+                parent_fields: final_hop.parent_fields.clone(),
+                parent_columns: final_hop.parent_columns.clone(),
+                hops,
                 columns,
             });
         }
@@ -3331,29 +3472,58 @@ impl SemanticCatalogSnapshot {
                 else {
                     continue;
                 };
-                if collection.member_columns.is_empty()
-                    || collection.member_columns.len() != collection.parent_columns.len()
-                {
-                    return Err(MetaError::new(format!(
-                        "collection `{}` has mismatched join columns for view expansion",
-                        collection.name
-                    )));
-                }
-                let on: Vec<BindingJoinColumnPair> = collection
-                    .parent_columns
-                    .iter()
-                    .zip(&collection.member_columns)
-                    .map(|(left, right)| BindingJoinColumnPair {
-                        left: left.clone(),
-                        right: right.clone(),
-                    })
-                    .collect();
-                let join = ResolvedColumnJoin {
-                    join_id: format!("collection:{}", collection.name),
-                    relation: collection.physical_relation.clone(),
-                    kind: BindingJoinKind::Left,
-                    on,
+                let hop_list: Vec<ResolvedCollectionHop> = if collection.hops.is_empty() {
+                    vec![ResolvedCollectionHop {
+                        collection: collection.name.clone(),
+                        member_entity: collection.member_entity.clone(),
+                        binding_id: collection.binding_id.clone(),
+                        physical_relation: collection.physical_relation.clone(),
+                        member_columns: collection.member_columns.clone(),
+                        parent_fields: collection.parent_fields.clone(),
+                        parent_columns: collection.parent_columns.clone(),
+                    }]
+                } else {
+                    collection.hops.clone()
                 };
+                let mut join_chain: Vec<ResolvedColumnJoin> = Vec::with_capacity(hop_list.len());
+                let mut previous_join_id: Option<String> = None;
+                for hop in &hop_list {
+                    if hop.member_columns.is_empty()
+                        || hop.member_columns.len() != hop.parent_columns.len()
+                    {
+                        return Err(MetaError::new(format!(
+                            "collection `{}` hop `{}` has mismatched join columns for view expansion",
+                            collection.name, hop.collection
+                        )));
+                    }
+                    let on: Vec<BindingJoinColumnPair> = hop
+                        .parent_columns
+                        .iter()
+                        .zip(&hop.member_columns)
+                        .map(|(left, right)| BindingJoinColumnPair {
+                            left: left.clone(),
+                            right: right.clone(),
+                        })
+                        .collect();
+                    let join_id = format!("collection:{}", hop.collection);
+                    join_chain.push(ResolvedColumnJoin {
+                        join_id: join_id.clone(),
+                        parent: previous_join_id.clone(),
+                        relation: hop.physical_relation.clone(),
+                        kind: BindingJoinKind::Left,
+                        on,
+                    });
+                    previous_join_id = Some(join_id);
+                }
+                let join = join_chain
+                    .last()
+                    .cloned()
+                    .ok_or_else(|| {
+                        MetaError::new(format!(
+                            "collection `{}` join chain cannot be empty",
+                            collection.name
+                        ))
+                    })?;
                 if field_part.trim() == "*" {
                     for member_column in &collection.columns {
                         if collection_column_excluded(view, &collection.name, member_column) {
@@ -3371,6 +3541,7 @@ impl SemanticCatalogSnapshot {
                             expr: None,
                             json_path: None,
                             join: Some(join.clone()),
+                            join_chain: join_chain.clone(),
                             members: BTreeMap::new(),
                             type_name: member_column.type_name.clone(),
                             kind: ResolvedColumnKind::Collection,
@@ -3405,6 +3576,7 @@ impl SemanticCatalogSnapshot {
                         expr: None,
                         json_path: None,
                         join: Some(join),
+                        join_chain: join_chain.clone(),
                         members: BTreeMap::new(),
                         type_name: member_column.type_name.clone(),
                         kind: ResolvedColumnKind::Collection,
@@ -3433,6 +3605,7 @@ impl SemanticCatalogSnapshot {
                     expr: field.derived.clone(),
                     json_path: None,
                     join: None,
+                    join_chain: Vec::new(),
                     members: BTreeMap::new(),
                     type_name: field.type_name.clone(),
                     kind: ResolvedColumnKind::View,
@@ -3463,6 +3636,7 @@ impl SemanticCatalogSnapshot {
                         expr: field.derived.clone(),
                         json_path: None,
                         join: None,
+                        join_chain: Vec::new(),
                         members: BTreeMap::new(),
                         type_name: field.type_name.clone(),
                         kind: ResolvedColumnKind::View,

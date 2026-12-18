@@ -406,6 +406,7 @@ fn binding_extension_table_join_resolves_column_join_metadata() {
         "esg".into(),
         BindingJoinDef {
             id: "esg".into(),
+            parent: None,
             relation: "order_esg".into(),
             kind: BindingJoinKind::Left,
             on: vec![BindingJoinColumnPair {
@@ -1522,4 +1523,305 @@ fn composite_member_resolution_expands_multi_column_and_nested_json_bindings() {
         money.members["currency"].json_path.as_deref(),
         Some("money.currency")
     );
+}
+
+
+#[test]
+fn multi_hop_binding_join_chain_resolves_parent_metadata() {
+    let mut snap = snapshot();
+    snap.entities
+        .get_mut("sales.order")
+        .expect("entity")
+        .fields
+        .push(SemanticFieldDef {
+            writable: false,
+            ..field("metric_score", "string(16)")
+        });
+    let binding = snap
+        .bindings
+        .get_mut("prod.pg.sales_order")
+        .expect("binding");
+    binding.joins.insert(
+        "esg".into(),
+        BindingJoinDef {
+            id: "esg".into(),
+            parent: None,
+            relation: "order_esg".into(),
+            kind: BindingJoinKind::Left,
+            on: vec![BindingJoinColumnPair {
+                left: "id".into(),
+                right: "order_id".into(),
+            }],
+        },
+    );
+    binding.joins.insert(
+        "metrics".into(),
+        BindingJoinDef {
+            id: "metrics".into(),
+            parent: Some("esg".into()),
+            relation: "order_metrics".into(),
+            kind: BindingJoinKind::Inner,
+            on: vec![
+                BindingJoinColumnPair {
+                    left: "metric_id".into(),
+                    right: "id".into(),
+                },
+                BindingJoinColumnPair {
+                    left: "tenant_id".into(),
+                    right: "tenant_id".into(),
+                },
+            ],
+        },
+    );
+    let field_mapping = |column: &str, join: &str| BindingFieldDef {
+        column: Some(column.into()),
+        expr: None,
+        json_path: None,
+        join: Some(join.into()),
+        members: BTreeMap::new(),
+    };
+    binding
+        .fields
+        .insert("eco_level".into(), field_mapping("eco_level", "esg"));
+    binding
+        .fields
+        .insert("metric_score".into(), field_mapping("score", "metrics"));
+
+    let resolved = snap
+        .resolve_relation("sales_order", Dialect::Pg)
+        .expect("resolve")
+        .expect("entity resolves");
+    let esg = resolved.column("eco_level").expect("esg column");
+    let esg_join = esg.join.as_ref().expect("esg join");
+    assert_eq!(esg_join.join_id, "esg");
+    assert_eq!(esg_join.parent, None);
+    assert_eq!(esg_join.kind, BindingJoinKind::Left);
+    let metric = resolved.column("metric_score").expect("metric column");
+    assert_eq!(metric.physical_column.as_deref(), Some("score"));
+    let metric_join = metric.join.as_ref().expect("metric join");
+    assert_eq!(metric_join.join_id, "metrics");
+    assert_eq!(metric_join.parent.as_deref(), Some("esg"));
+    assert_eq!(metric_join.relation.name, "order_metrics");
+    assert_eq!(metric_join.kind, BindingJoinKind::Inner);
+    assert_eq!(metric_join.on.len(), 2);
+}
+
+#[test]
+fn nested_aggregate_collection_resolves_multi_hop_path_and_join_chain() {
+    let mut snap = SemanticCatalogSnapshot::default();
+    snap.scope = "default".into();
+    snap.snapshot_id = "snap_nested_coll".into();
+    let entity = |id: &str, versioning: RecordVersioning, fields: &[(&str, &str)]| EntityDef {
+        id: id.into(),
+        label: None,
+        versioning,
+        extensible: Default::default(),
+        keys: Vec::new(),
+        fields: fields
+            .iter()
+            .map(|(field_id, type_name)| SemanticFieldDef {
+                writable: false,
+                ..field(field_id, type_name)
+            })
+            .collect(),
+        provenance: Vec::new(),
+    };
+    snap.entities.insert(
+        "sales.order".into(),
+        entity(
+            "sales.order",
+            RecordVersioning::Latest,
+            &[("id", "integer"), ("order_no", "string(16)")],
+        ),
+    );
+    snap.entities.insert(
+        "sales.order_line".into(),
+        entity(
+            "sales.order_line",
+            RecordVersioning::Inherit,
+            &[("id", "integer"), ("order_id", "integer")],
+        ),
+    );
+    snap.entities.insert(
+        "sales.order_note".into(),
+        entity(
+            "sales.order_note",
+            RecordVersioning::Inherit,
+            &[("id", "integer"), ("line_id", "integer"), ("body", "string(64)")],
+        ),
+    );
+    snap.aggregates.insert(
+        "sales.order".into(),
+        AggregateDef {
+            id: "sales.order".into(),
+            label: None,
+            root: "entity:sales.order".into(),
+            extensible: Default::default(),
+            members: vec![
+                AggregateMemberDef {
+                    entity: "entity:sales.order_line".into(),
+                    role: MemberRole::Child,
+                    parent: Some("entity:sales.order".into()),
+                    ownership: Some("owned".into()),
+                    collection: Some("lines".into()),
+                    cardinality: Cardinality::Many,
+                    versioning: RecordVersioning::Inherit,
+                    join: AggregateJoin {
+                        member_fields: vec!["entity:sales.order_line#order_id".into()],
+                        parent_fields: vec!["entity:sales.order#id".into()],
+                    },
+                },
+                AggregateMemberDef {
+                    entity: "entity:sales.order_note".into(),
+                    role: MemberRole::Detail,
+                    parent: Some("entity:sales.order_line".into()),
+                    ownership: Some("owned".into()),
+                    collection: Some("notes".into()),
+                    cardinality: Cardinality::Many,
+                    versioning: RecordVersioning::Inherit,
+                    join: AggregateJoin {
+                        member_fields: vec!["entity:sales.order_note#line_id".into()],
+                        parent_fields: vec!["entity:sales.order_line#id".into()],
+                    },
+                },
+            ],
+            provenance: Vec::new(),
+        },
+    );
+    let view_field = |id: &str, collection: &str| SemanticFieldDef {
+        id: id.into(),
+        name: None,
+        aliases: Vec::new(),
+        type_name: "integer".into(),
+        nullable: false,
+        writable: false,
+        sensitive: false,
+        unique: false,
+        default: None,
+        derived: Some(SemanticExpr(serde_json::json!({
+            "op": "count",
+            "input": { "op": "collection", "ref": collection }
+        }))),
+        binding: None,
+        index_hints: Vec::new(),
+        annotations: BTreeMap::new(),
+        extension_id: None,
+    };
+    snap.views.insert(
+        "sales.order.form".into(),
+        ViewDef {
+            id: "sales.order.form".into(),
+            label: None,
+            target: "aggregate:sales.order".into(),
+            select: vec![
+                ViewSelectItem {
+                    path: "*".into(),
+                    alias: None,
+                },
+                ViewSelectItem {
+                    path: "notes.*".into(),
+                    alias: Some("note".into()),
+                },
+            ],
+            exclude: Vec::new(),
+            fields: vec![view_field("line_count", "lines"), view_field("note_count", "notes")],
+            persistence: ViewPersistence::Inline,
+            extensible: Default::default(),
+            provenance: Vec::new(),
+        },
+    );
+    let binding = |id: &str, target: &str, relation: &str, mappings: &[(&str, &str)]| BindingDef {
+        id: id.into(),
+        target: target.into(),
+        scope: BindingScope::default(),
+        relation: relation.into(),
+        joins: BTreeMap::new(),
+        fields: mappings
+            .iter()
+            .map(|(field_id, column)| {
+                (
+                    (*field_id).to_string(),
+                    BindingFieldDef {
+                        column: Some((*column).to_string()),
+                        expr: None,
+                        json_path: None,
+                        join: None,
+                        members: BTreeMap::new(),
+                    },
+                )
+            })
+            .collect(),
+        write: None,
+        annotations: BTreeMap::new(),
+        provenance: Vec::new(),
+    };
+    snap.bindings.insert(
+        "b.order".into(),
+        binding(
+            "b.order",
+            "entity:sales.order",
+            "orders",
+            &[("id", "id"), ("order_no", "order_number")],
+        ),
+    );
+    snap.bindings.insert(
+        "b.line".into(),
+        binding(
+            "b.line",
+            "entity:sales.order_line",
+            "order_lines",
+            &[("id", "line_id"), ("order_id", "order_id")],
+        ),
+    );
+    snap.bindings.insert(
+        "b.note".into(),
+        binding(
+            "b.note",
+            "entity:sales.order_note",
+            "order_notes",
+            &[("id", "id"), ("line_id", "line_id"), ("body", "body")],
+        ),
+    );
+
+    let resolved = snap
+        .resolve_relation("sales_order_form", Dialect::Pg)
+        .expect("resolve view")
+        .expect("view resolves");
+    let notes = resolved
+        .collections
+        .iter()
+        .find(|collection| collection.name == "notes")
+        .expect("notes collection");
+    assert_eq!(notes.hops.len(), 2);
+    assert_eq!(notes.hops[0].collection, "lines");
+    assert_eq!(notes.hops[0].member_entity, "entity:sales.order_line");
+    assert_eq!(notes.hops[0].member_columns, vec!["order_id".to_string()]);
+    assert_eq!(notes.hops[0].parent_columns, vec!["id".to_string()]);
+    assert_eq!(notes.hops[0].parent_fields, vec!["entity:sales.order#id".to_string()]);
+    assert_eq!(notes.hops[1].collection, "notes");
+    assert_eq!(notes.hops[1].member_entity, "entity:sales.order_note");
+    assert_eq!(notes.hops[1].member_columns, vec!["line_id".to_string()]);
+    assert_eq!(notes.hops[1].parent_fields, vec!["entity:sales.order_line#id".to_string()]);
+    assert_eq!(notes.hops[1].parent_columns, vec!["line_id".to_string()]);
+    assert_eq!(notes.member_entity, "entity:sales.order_note");
+    assert_eq!(notes.member_columns, vec!["line_id".to_string()]);
+    assert_eq!(notes.parent_fields, vec!["entity:sales.order_line#id".to_string()]);
+
+    let body = resolved.column("note_body").expect("expanded note body");
+    assert_eq!(body.kind, ResolvedColumnKind::Collection);
+    assert_eq!(body.physical_column.as_deref(), Some("body"));
+    let join = body.join.as_ref().expect("final join");
+    assert_eq!(join.join_id, "collection:notes");
+    assert_eq!(join.parent.as_deref(), Some("collection:lines"));
+    assert_eq!(join.relation.name, "order_notes");
+    assert_eq!(join.on[0].left, "line_id");
+    assert_eq!(join.on[0].right, "line_id");
+    assert_eq!(body.join_chain.len(), 2);
+    assert_eq!(body.join_chain[0].join_id, "collection:lines");
+    assert_eq!(body.join_chain[0].parent, None);
+    assert_eq!(body.join_chain[0].relation.name, "order_lines");
+    assert_eq!(body.join_chain[0].on[0].left, "id");
+    assert_eq!(body.join_chain[0].on[0].right, "order_id");
+    assert_eq!(body.join_chain[1].join_id, "collection:notes");
+    assert_eq!(body.join_chain[1].parent.as_deref(), Some("collection:lines"));
 }

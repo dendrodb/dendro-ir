@@ -506,25 +506,31 @@ extensible:
 - View 自有字段的 `count`/`collection` 聚合在快照解析时绑定目标 aggregate member：
   resolver 通过 member entity 的 dialect binding 解析物理 relation 与 join 侧物理列，
   并将 `ResolvedSemanticCollection { name, member_entity, binding_id, physical_relation,
-  member_columns, parent_fields }` 写入 `ResolvedSemanticRelation.collections`；parent
-  字段必须是 aggregate root 字段（非 root 父成员集合计数 fail-closed）；member 缺失
-  binding、join 字段为 expr/json 路径或不可解析时 fail-closed。lowering 将
-  `count(input: collection(ref))` 展开为 `std.collection_count` 标准 op（parent key
-  SSA 操作数 + relation/alias/member_columns 结构化属性），emitter 按目标方言生成
-  correlated `(SELECT COUNT(*) FROM member WHERE join)`；表达式校验仍禁止在其他
-  作用域或嵌套 collection 使用 collection。
+  member_columns, parent_fields, parent_columns, hops, columns }` 写入
+  `ResolvedSemanticRelation.collections`；支持嵌套 parent member：
+  `ResolvedCollectionHop { collection, member_entity, binding_id, physical_relation,
+  member_columns, parent_fields, parent_columns }` 按 root→member 顺序记录完整多跳
+  路径（hop0 parent 为 root，后续 hop parent 为前一 member entity），parent 字段必须
+  属于对应 parent entity（缺失 member binding、join 字段 expr/json/不可解析、非成员
+  parent 或环均 fail-closed）。lowering 将 `count(input: collection(ref))` 展开为
+  `std.collection_count` 标准 op（单跳保持旧 relation/alias/member 属性；多跳携带
+  root→member hop 关系/别名/成员列/父子列属性），emitter 按目标方言生成多跳
+  `JOIN` 链 correlated `(SELECT COUNT(*) FROM hop0 JOIN hop1 ... WHERE root keys)`；
+  表达式校验仍禁止在其他作用域使用 collection。
 - View collection 字段展开/交叉集合：`ResolvedSemanticCollection` 记录
-  `parent_columns`（root 物理 join 列，与 `member_columns` 对齐）及 `columns`
+  `parent_columns`（root/final 物理 join 列，与 `member_columns` 对齐）、`hops`
+  （root→member 多跳路径）及 `columns`
   （`ResolvedSemanticCollectionColumn { field_id, logical_name, physical_column,
   type_name, nullable, sensitive, writable, extension_id }`）；
   `select: ["<collection>.*"]` / `["<collection>.<field>"]` 在目标为 aggregate 时展开为
-  view 的 `ResolvedSemanticColumn`（`kind: Collection`、`join:
-  ResolvedColumnJoin { join_id: "collection:<name>", relation: member relation,
-  kind: left, on: parent_columns = member_columns }`）；`as` 在 `collection.*` 上作为
-  `<alias>_<field>` 前缀、在单字段选择上作为输出名；`exclude: ["<collection>.<field>"]`
-  或 `<collection>.*` 移除展开字段；展开后逻辑名与已有 root/view/其他 collection
-  输出名冲突时直接失败关闭（需 `as` 或 `exclude` 解决）；多个 collection 同时选择时
-  生成确定性 `LEFT JOIN` 链，lowering 复用通用 join 插入，形成交叉集合查询行展开，
+  view 的 `ResolvedSemanticColumn`（`kind: Collection`、`join_chain` 记录多跳
+  `ResolvedColumnJoin { join_id: "collection:<hop-name>", parent: previous join id,
+  relation, kind: left, on: parent_columns = member_columns }`，`join` 指向 final
+  hop）；`as` 在 `collection.*` 上作为 `<alias>_<field>` 前缀、在单字段选择上作为
+  输出名；`exclude: ["<collection>.<field>"]` 或 `<collection>.*` 移除展开字段；
+  展开后逻辑名与已有 root/view/其他 collection 输出名冲突时直接失败关闭（需 `as`
+  或 `exclude` 解决）；多个 collection 同时选择时生成确定性 `LEFT JOIN` 链，支持
+  嵌套 aggregate member 多跳链，lowering 复用通用 join 插入，形成交叉集合查询行展开，
   `count` 可同时引用多个 collection 生成多个 correlated 聚合。
 - View 的版本语义解析自 target：
   - target 为 `latest` Entity：按当前活动快照；
@@ -669,15 +675,19 @@ write:
     `meta["display name"]` / `meta['a.b']` 带引号 key（JSON 风格转义与 `\uXXXX`），
     可选 `$` 前缀；PG 数组路径按键/索引逐个转义，MySQL/SQLite/DuckDB JSONPath 对特殊
     key 使用 quoted member；非 `derived` 字段必须在每个有效 Binding 中恰有一个值来源。
-- `joins` 是 Binding 内的可复用结构化物理关系计划：`id` 唯一、`relation` 只在此处
-  引用物理 relation、`kind ∈ {left, inner}`（默认 left）、`on` 为非空且不重复的
-  `{ left: base-column, right: joined-column }` 物理列等值对。join 字段要求 `column`
-  且不能与 `expr` 组合；解析结果记录在 `ResolvedColumnJoin { join_id, relation,
-  kind, on }`。lowering 仅对查询实际引用的 join 计划懒展开：构造 joined `std.scan`、
-  `std.compare`/`std.logic` ON 条件与 `std.join(kind)`，同一 join 多字段共享一次，
-  生成 alias 避开已有 qualifier；`std.join` 结果替换原 scan 使用以保持 SSA
-  dominance，emitter 生成标准 LEFT JOIN/JOIN。未使用的 join 不发射；多跳 join 链及
-  join 后聚合/多对多展开仍为后续扩展。
+- `joins` 是 Binding 内的可复用结构化物理关系计划：`id` 唯一、可选 `parent`
+  （默认 null=base relation，否则引用同 Binding 的前序 join id，构成多跳链）、
+  `relation` 只在此处引用物理 relation、`kind ∈ {left, inner}`（默认 left）、`on`
+  为非空且不重复的 `{ left: parent-relation-column, right: joined-column }` 物理列
+  等值对；`parent` 必须存在、不能自引用且无环（compile 校验 parent cycle/unknown
+  parent）。join 字段要求 `column` 且不能与 `expr` 组合；解析结果记录在
+  `ResolvedColumnJoin { join_id, parent, relation, kind, on }`。lowering 仅对查询
+  实际引用的 join 计划懒展开，并沿 `parent` 递归补齐祖先 join，按确定性拓扑序
+  （父先于子，同层按 join id）构造 joined `std.scan`、`std.compare`/`std.logic` ON
+  条件与 `std.join(kind)`：parent 为 null 时 left 列以 base scan prefix 限定，
+  parent 为某 join 时以该 parent join alias 限定；同一 join 多字段共享一次，生成
+  alias 避开已有 qualifier；`std.join` 结果替换原 scan 使用以保持 SSA dominance，
+  emitter 生成标准 JOIN 链。未使用的 join 不发射。
 - Binding 是唯一允许出现 `relation`/物理列名/写计划的位置；Entity/Extension 文本
   不包含物理表名。
 - 对已有表默认不要求新增物理列；若部署把某字段绑定到真实列/扩展表/索引，由部署
@@ -1023,9 +1033,9 @@ scope active/epoch 指针、写前 journal + 原子 rename 提交点与崩溃恢
 
 ## 11. 非目标与后续工作
 
-- 表达式集合扩展：扩展表 join 的多跳/聚合关系计划（当前已支持单层 base↔joined
-  扩展表 left/inner join、View 单层 collection 字段 LEFT JOIN 展开与交叉集合查询、
-  复合类型多列/嵌套 struct 成员物理展开与复杂 JSON key 路径）；
+- 表达式集合扩展：多对多关系/聚合展开计划（当前已支持 Binding 多跳 join 链、
+  View collection 多跳/交叉集合 LEFT JOIN 展开、嵌套 aggregate member collection
+  多跳 correlated count、复合类型多列/嵌套 struct 成员与复杂 JSON key 路径）；
 - 写入/DML policy 执行、字段脱敏/掩码与原生 RLS attestation 门禁/lowering 已实现
   （SELECT/DML read/write row policy、PG attested native_rls 下推、其余方言
   fail-closed）；RLS policy 审计矩阵仍属后续；
