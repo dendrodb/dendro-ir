@@ -600,6 +600,17 @@ fields:
 - `target`：必须是已存在的 Entity / View / Aggregate；跨目标扩展应拆分为多份声明；
 - 扩展字段的全局身份是 `extension:<extension-id>#<field-id>`，不因 `name` 或显示
   label 改变而改变。
+- 生命周期与 tombstone：Extension 与扩展字段支持 `lifecycle: active|deprecated|
+  tombstoned`；deprecated 保留解析与绑定，`ResolvedSemanticColumn.deprecated=true`；
+  tombstoned 字段从编译后活动 `fields` 移除并保留 `ExtensionFieldLifecycle
+  { field_id, lifecycle, replaced_by?, reason? }` provenance；扩展级 tombstoned 清空
+  活动 fields/expose/members/fieldGroups 并跳过内嵌 policies，历史 pinned 快照继续按
+  当时快照解释旧数据；兼容性将 deprecated 记为 compatible、tombstoned 记为 breaking
+  并要求显式迁移，tombstoned 扩展不可直接 reactivate；
+- 字段组：`fieldGroups: [{ id, fields[] }]` 是扩展字段的逻辑分组（非物理对象），
+  组 id 唯一、成员非空且只引用活动/已弃用字段，每个字段最多属于一个组；解析结果通过
+  `ResolvedSemanticRelation.field_groups: Vec<ResolvedFieldGroup { extension_id, id,
+  fields }>` 暴露给 provider/lowering。
 
 ### 7.3 扩展字段属性规范
 
