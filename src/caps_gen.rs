@@ -3,15 +3,15 @@
 // Source of truth: `crates/dendro-ir/capabilities/*.toml`.  Regenerate after
 // every capability change; `regen-caps --check` (run by the test suite) fails on drift.
 //
-// source_hash: 0x380cb3b1
-//   capabilities/duckdb-2.0.1.toml: 0x02d86fd4
-//   capabilities/mysql-8.0.toml: 0x6e240496
-//   capabilities/pg-16.toml: 0x06896ea6
-//   capabilities/sqlite-3.50.toml: 0x4b92c63e
+// source_hash: 0x28378d19
+//   capabilities/duckdb-2.0.1.toml: 0xc89047b5
+//   capabilities/mysql-8.0.toml: 0x4caacb15
+//   capabilities/pg-16.toml: 0x1068d2f3
+//   capabilities/sqlite-3.50.toml: 0xeab47edb
 
 use crate::caps::{Capability, LossKind, Support, TargetProfile};
 
-pub const SOURCE_HASH: u32 = 0x380cb3b1;
+pub const SOURCE_HASH: u32 = 0x28378d19;
 
 // Layout is owned by the generator so `--check` can compare bytes exactly.
 #[rustfmt::skip]
@@ -48,13 +48,13 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "std.bool_literal", support: Support::Native },
             Capability { op: "std.case", support: Support::Native },
             Capability { op: "std.cast", support: Support::Native },
-            Capability { op: "std.collection_count", support: Support::Native },
             Capability { op: "std.collection_aggregate", support: Support::Native },
-            Capability { op: "std.derived_aggregate", support: Support::Native },
+            Capability { op: "std.collection_count", support: Support::Native },
             Capability { op: "std.comment", support: Support::Native },
             Capability { op: "std.compare", support: Support::Native },
             Capability { op: "std.concat", support: Support::Native },
             Capability { op: "std.cte", support: Support::Native },
+            Capability { op: "std.derived_aggregate", support: Support::Native },
             Capability { op: "std.distinct", support: Support::Native },
             Capability { op: "std.distinct_on", support: Support::Native },
             Capability { op: "std.encoding_style", support: Support::Native },
@@ -121,13 +121,13 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "std.bool_literal", support: Support::Native },
             Capability { op: "std.case", support: Support::Native },
             Capability { op: "std.cast", support: Support::Native },
-            Capability { op: "std.collection_count", support: Support::Native },
             Capability { op: "std.collection_aggregate", support: Support::Native },
-            Capability { op: "std.derived_aggregate", support: Support::Native },
+            Capability { op: "std.collection_count", support: Support::Native },
             Capability { op: "std.comment", support: Support::Native },
             Capability { op: "std.compare", support: Support::Native },
             Capability { op: "std.concat", support: Support::Native },
             Capability { op: "std.cte", support: Support::Native },
+            Capability { op: "std.derived_aggregate", support: Support::Native },
             Capability { op: "std.distinct", support: Support::Native },
             Capability { op: "std.distinct_on", support: Support::Native },
             Capability { op: "std.encoding_style", support: Support::Native },
@@ -194,13 +194,13 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "std.bool_literal", support: Support::Native },
             Capability { op: "std.case", support: Support::Native },
             Capability { op: "std.cast", support: Support::Native },
-            Capability { op: "std.collection_count", support: Support::Native },
             Capability { op: "std.collection_aggregate", support: Support::Native },
-            Capability { op: "std.derived_aggregate", support: Support::Native },
+            Capability { op: "std.collection_count", support: Support::Native },
             Capability { op: "std.comment", support: Support::Native },
             Capability { op: "std.compare", support: Support::Native },
             Capability { op: "std.concat", support: Support::Native },
             Capability { op: "std.cte", support: Support::Native },
+            Capability { op: "std.derived_aggregate", support: Support::Native },
             Capability { op: "std.distinct", support: Support::Native },
             Capability { op: "std.distinct_on", support: Support::Native },
             Capability { op: "std.encoding_style", support: Support::Native },
@@ -267,13 +267,13 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "std.bool_literal", support: Support::Native },
             Capability { op: "std.case", support: Support::Native },
             Capability { op: "std.cast", support: Support::Native },
-            Capability { op: "std.collection_count", support: Support::Native },
             Capability { op: "std.collection_aggregate", support: Support::Native },
-            Capability { op: "std.derived_aggregate", support: Support::Native },
+            Capability { op: "std.collection_count", support: Support::Native },
             Capability { op: "std.comment", support: Support::Native },
             Capability { op: "std.compare", support: Support::Native },
             Capability { op: "std.concat", support: Support::Native },
             Capability { op: "std.cte", support: Support::Native },
+            Capability { op: "std.derived_aggregate", support: Support::Native },
             Capability { op: "std.distinct", support: Support::Native },
             Capability { op: "std.distinct_on", support: Support::Native },
             Capability { op: "std.encoding_style", support: Support::Native },
