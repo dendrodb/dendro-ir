@@ -503,7 +503,9 @@ extensible:
 - `exclude` 在 `select` 展开后移除字段；不能移除视图显式自有字段的必需部分。
 - `fields` 是视图自有字段，必须是 `derived` 且只读；表达式只能引用目标/已选字段及
   允许的 IR 表达式；视图自有字段没有存储绑定。
-- View 自有字段的 `count`/`collection` 聚合在快照解析时绑定目标 aggregate member：
+- View 自有字段的 collection aggregate（`count`/`sum`/`avg`/`min`/`max`/
+  `count_distinct`，其中 `sum`/`avg`/`min`/`max` 可选 `distinct: true`）在快照解析时
+  绑定目标 aggregate member：
   resolver 通过 member entity 的 dialect binding 解析物理 relation 与 join 侧物理列，
   并将 `ResolvedSemanticCollection { name, member_entity, binding_id, physical_relation,
   member_columns, parent_fields, parent_columns, hops, columns }` 写入
@@ -516,7 +518,14 @@ extensible:
   `std.collection_count` 标准 op（单跳保持旧 relation/alias/member 属性；多跳携带
   root→member hop 关系/别名/成员列/父子列属性），emitter 按目标方言生成多跳
   `JOIN` 链 correlated `(SELECT COUNT(*) FROM hop0 JOIN hop1 ... WHERE root keys)`；
-  表达式校验仍禁止在其他作用域使用 collection。
+  表达式校验仍禁止在其他作用域使用 collection。`sum`/`avg`/`min`/`max`/
+  `count_distinct` 要求 `field` 为成员实体（或其 Extension）的标量字段（`sum`/`avg`
+  仅数值、`min`/`max` 数值/文本、`count_distinct` 排除 collection）并 lower 为
+  `std.collection_aggregate`（function/field/distinct + hop 属性），emitter 发射
+  correlated 聚合子查询；多对多根字段投影由 `semantic.dedup` 触发 DISTINCT 去重，
+  大结果集（分页或 rows>=1000 统计）下 `std.collection_count`/`std.collection_aggregate`
+  可优化为 `std.derived_aggregate` + `LEFT JOIN (SELECT ... GROUP BY ...)` 分组
+  派生表（`cost.aggregate_pushdown.*` provenance），不满足条件时保留 correlated 形式。
 - View collection 字段展开/交叉集合：`ResolvedSemanticCollection` 记录
   `parent_columns`（root/final 物理 join 列，与 `member_columns` 对齐）、`hops`
   （root→member 多跳路径）及 `columns`
