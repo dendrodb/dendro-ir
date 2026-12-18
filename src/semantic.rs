@@ -963,6 +963,113 @@ impl BindingFieldDef {
     }
 }
 
+/// Physical write operation declared by a Binding write-plan step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BindingWriteOp {
+    Insert,
+    Update,
+    Delete,
+    Upsert,
+    Merge,
+}
+
+impl BindingWriteOp {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Insert => "insert",
+            Self::Update => "update",
+            Self::Delete => "delete",
+            Self::Upsert => "upsert",
+            Self::Merge => "merge",
+        }
+    }
+
+    /// Canonical IR DML op lowered from this write-plan operation.  Both
+    /// `upsert` and `merge` lower to `std.upsert`; the original op is retained
+    /// as provenance on the DML op.
+    pub const fn ir_op(self) -> &'static str {
+        match self {
+            Self::Insert => "std.insert",
+            Self::Update => "std.update",
+            Self::Delete => "std.delete",
+            Self::Upsert | Self::Merge => "std.upsert",
+        }
+    }
+
+    pub const fn requires_keys(self) -> bool {
+        !matches!(self, Self::Insert)
+    }
+
+    pub const fn writes_relation(self) -> bool {
+        !matches!(self, Self::Delete)
+    }
+}
+
+/// One ordered physical relation write step in a Binding write plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BindingWriteStep {
+    pub op: BindingWriteOp,
+    /// Optional physical relation override; must match the binding's base
+    /// relation or one of its declared join relations.  Absent means the
+    /// binding's base relation.
+    #[serde(default)]
+    pub relation: Option<String>,
+    /// Logical field ids used as update/delete match keys or as the default
+    /// upsert/merge conflict target.
+    #[serde(default)]
+    pub keys: Vec<String>,
+    /// Upsert/merge conflict target fields; defaults to `keys` for upsert and
+    /// merge.
+    #[serde(default, alias = "conflict", alias = "conflictKeys")]
+    pub conflict_keys: Vec<String>,
+    /// Optional allowlist of logical fields writable by this step.
+    #[serde(default)]
+    pub assignments: Vec<String>,
+}
+
+/// Ordered multi-relation Binding write plan.  Legacy single-step declarations
+/// (`{ op: update, relation: ..., keys: [...] }`) deserialize into one step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BindingWritePlan {
+    pub steps: Vec<BindingWriteStep>,
+}
+
+impl<'de> Deserialize<'de> for BindingWritePlan {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Plan { steps: Vec<BindingWriteStep> },
+            Single(BindingWriteStep),
+        }
+        match Repr::deserialize(deserializer)? {
+            Repr::Plan { steps } => Ok(Self { steps }),
+            Repr::Single(step) => Ok(Self { steps: vec![step] }),
+        }
+    }
+}
+
+/// Explicit structured Binding write-plan request supplied by a runtime caller.
+/// `key` carries match/conflict key values; `values` carries fields to insert
+/// or assign.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BindingWriteRequest {
+    /// Semantic entity target (`entity:<id>` or bare entity id).
+    pub target: String,
+    /// Optional explicit binding id; otherwise the scoped binding is resolved.
+    #[serde(default)]
+    pub binding_id: Option<String>,
+    #[serde(default)]
+    pub key: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub values: BTreeMap<String, serde_json::Value>,
+}
+
 /// Physical implementation binding for an entity (only place physical
 /// relations are referenced from the semantic layer).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -979,7 +1086,7 @@ pub struct BindingDef {
     #[serde(default)]
     pub fields: BTreeMap<String, BindingFieldDef>,
     #[serde(default)]
-    pub write: Option<SemanticExpr>,
+    pub write: Option<BindingWritePlan>,
     #[serde(default)]
     pub annotations: BTreeMap<String, String>,
     #[serde(default)]

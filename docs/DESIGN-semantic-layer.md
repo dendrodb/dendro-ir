@@ -199,7 +199,7 @@ View 是查询和 API 可见的语义对象：
   SQL 中原样回放输入文本**。当前 v1 支持结构化对象 `{op, ...}`：`literal`、`field`、
   `add/sub/mul/div/mod`、`concat`、`eq/ne/lt/le/gt/ge`、`and/or/not`、
   `upper/lower/abs/coalesce/cast`、`count/input collection`（仅 view 字段）以及
-  Binding 写计划 `{op: update, relation, keys}`；编译期做严格 key/arity schema、
+  Binding 写计划 `BindingWritePlan { steps: [{ op: insert|update|delete|upsert|merge, relation?, keys, conflict_keys?, assignments? }] }`（兼容单步简写 `{op: update, relation, keys}`）；编译期做严格 key/arity schema、
   作用域字段引用、粗粒度类型与派生/Binding 环校验。编译快照保存表达式值和解析出的
   字段类型，lowering 将标量表达式展开为 `dendro-ir` 标准 op；方言差异由 emitter 处理。
 - 表达式引用的字段必须已解析且类型兼容；类型转换必须显式写在 IR 表达式中，不做隐式
@@ -684,10 +684,26 @@ fields:
   eco_level: { join: esg, column: eco_level }
 write:
   # 可选；缺失时 binding 映射的可写字段激活失败（字段默认 writable=false）
-  op: update
-  relation: public.orders
-  keys: [id]
+  # 单步简写或完整 steps 计划；多表写按 steps 顺序执行
+  steps:
+    - op: upsert
+      relation: public.orders          # 省略时默认 binding.relation
+      keys: [id]
+      conflict_keys: [id]              # 省略时默认 keys
+      assignments: [order_no, eco_level]  # 可选写字段 allowlist
+    - op: update
+      relation: public.order_esg       # 必须是 binding.relation 或 joins.*.relation
+      keys: [id]
+      assignments: [eco_level]
 ```
+- 写计划契约 `BindingWritePlan`/`BindingWriteStep`/`BindingWriteOp` 与结构化请求
+  `BindingWriteRequest { target, binding_id?, key, values }` 是 IR 唯一写计划源：
+  `insert` 不允许 keys/conflict；`update`/`delete`/`upsert`/`merge` 要求 keys；
+  `delete` 不允许 assignments；`upsert`/`merge` 的 conflict_keys 必须非空且为 keys
+  子集；`update`/`upsert`/`merge` 的 assignments 不能包含 key/conflict 字段。字段
+  必须直接映射（不可为 expr/json/members）到该 step 的目标 relation；目标 relation
+  必须是 binding base relation 或声明 join relation。`upsert` 与 `merge` 均 lower 到
+  `std.upsert` 并保留原 op provenance；不支持形态显式 fail-closed。
 
 - `target` 是实体引用；扩展字段通过目标实体的 Binding 覆盖（扩展字段的字段 ID/name
   也在 `fields` 中映射），不单独创建物理实体。
@@ -985,9 +1001,10 @@ provider 或后续 binding 规范实现，但必须满足：
    同一 scope 内同一目标只能解析出恰好一个有效 binding，缺失/歧义 fail-closed；
 3. **输出契约**：projection 输出的字段集合/类型必须覆盖目标字段（base 或扩展）；
    不能输出未声明字段作为目标字段；
-完整计划/写映射表达式语法可作为后续扩展，但 v1 已实现字段级 `fields`
-（物理列或结构化 `expr`）与可选 `write` 计划字段；任何版本都必须是 IR 计划，不允许
-raw SQL 字符串；方言专有属性必须 namespaced 且经能力表检查；
+v1 已实现字段级 `fields`（物理列或结构化 `expr`）与可选多步 `write` 计划
+（insert/update/delete/upsert/merge、base/join relation、keys/conflict_keys/
+assignments）；任何版本都必须是 IR 计划，不允许 raw SQL 字符串；方言专有属性必须
+namespaced 且经能力表检查；
 5. **写映射**：`writable: true` 字段必须有可验证写计划、主键/版本检查和 key 保持
    条件；否则只读；
 6. **不产生隐式 DDL**：binding 解析/查询不创建物理对象；

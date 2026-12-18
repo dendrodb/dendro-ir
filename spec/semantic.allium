@@ -196,6 +196,27 @@ entity BindingFieldDef {
     members: List<BindingFieldDef>
 }
 
+value BindingWriteOp { kind: insert | update | delete | upsert | merge }
+
+entity BindingWriteStep {
+    op: BindingWriteOp
+    relation: String?
+    keys: List<String>
+    conflict_keys: List<String>
+    assignments: List<String>
+}
+
+entity BindingWritePlan {
+    steps: List<BindingWriteStep>
+}
+
+entity BindingWriteRequest {
+    target: String
+    binding_id: String?
+    key: List<String>
+    values: List<String>
+}
+
 entity BindingDef {
     id: String
     target: String
@@ -203,7 +224,7 @@ entity BindingDef {
     relation: String
     joins: List<BindingJoinDef>
     fields: List<BindingFieldDef>
-    write: SemanticExpr?
+    write: BindingWritePlan?
     annotations: List<String>
     provenance: List<String>
 }
@@ -826,6 +847,30 @@ rule BindingHasPhysicalRelation {
     when: binding: BindingDef.created
     ensures: binding.relation != ""
 }
+rule BindingWriteStepIsStructuredAndOrdered {
+    when: step: BindingWriteStep.created
+    ensures: (step.op = insert or step.op = update or step.op = delete or
+              step.op = upsert or step.op = merge) and
+        (step.relation = null or step.relation != "") and
+        (step.op = insert implies step.keys.count = 0) and
+        (step.op = update or step.op = delete or step.op = upsert or
+         step.op = merge implies step.keys.count >= 1) and
+        (step.op = delete implies step.assignments.count = 0) and
+        (step.op = insert or step.op = delete implies
+            step.conflict_keys.count = 0)
+}
+
+rule BindingWritePlanHasSteps {
+    when: plan: BindingWritePlan.created
+    ensures: plan.steps.count >= 1
+}
+
+rule BindingWriteRequestCarriesTargetAndValues {
+    when: request: BindingWriteRequest.created
+    ensures: request.target != "" and
+        (request.binding_id = null or request.binding_id != "")
+}
+
 
 rule BindingJoinHasPhysicalRelationAndOn {
     when: join: BindingJoinDef.created
