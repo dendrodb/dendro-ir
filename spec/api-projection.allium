@@ -128,6 +128,7 @@ entity ApiQueryCapabilities {
     orderby: Boolean
     top: Boolean
     skip: Boolean
+    skiptoken: Boolean
     count: Boolean
     search_index_ids: List<String>
     supported_parameters: List<String>

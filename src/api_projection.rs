@@ -20,6 +20,10 @@ pub const API_PROJECTION_VERSION: &str = "dendro.api-projection/v1";
 pub const OPENAPI_VERSION: &str = "3.1.0";
 pub const UI_METADATA_VERSION: &str = "dendro.ui-metadata/v1";
 
+fn default_true() -> bool {
+    true
+}
+
 fn default_api_locale() -> String {
     "en".to_string()
 }
@@ -340,6 +344,8 @@ pub struct ApiQueryCapabilities {
     pub top: bool,
     #[serde(default)]
     pub skip: bool,
+    #[serde(default = "default_true")]
+    pub skiptoken: bool,
     #[serde(default)]
     pub count: bool,
     #[serde(default)]
@@ -359,6 +365,7 @@ impl Default for ApiQueryCapabilities {
             orderby: true,
             top: true,
             skip: true,
+            skiptoken: true,
             count: true,
             search_index_ids: Vec::new(),
             supported_parameters: vec![
@@ -367,6 +374,7 @@ impl Default for ApiQueryCapabilities {
                 "$orderby".to_string(),
                 "$top".to_string(),
                 "$skip".to_string(),
+                "$skiptoken".to_string(),
                 "$count".to_string(),
             ],
         }
