@@ -445,6 +445,14 @@ pub enum RecordVersioning {
   `RecordVersionCarrier` 的持久化由运行时注入的旁路实现提供（如文件 sidecar
   适配器），不改变 Entity/业务表结构。
 
+- 持久化 DraftStore 契约：`DraftStoreStatus` 描述 `snapshot_id/store_revision/
+  active_draft_count/terminal_draft_count/committed_aggregate_count`；
+  `DraftStoreRecoveryPolicy { fail_on_snapshot_mismatch,
+  discard_incompatible_drafts }` 决定打开快照不匹配的持久化状态时 fail-closed 或显式
+  放弃旧快照的非终态 draft；`DraftStoreRecoveryReport` 记录恢复后的 revision/draft/
+  committed 计数、清理的临时文件数、恢复的 stale lock 与放弃数。持久化状态绑定
+  `store_revision` 支持乐观 CAS，draft 提交同时对聚合 committed revision 做 CAS。
+
 ### 5.2.1 BO View draft 与聚合实例事务边界
 
 - `DraftStatus` 生命周期：`Open → Validated → Committed` 或 `Open/Validated → Discarded`；

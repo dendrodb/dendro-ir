@@ -1884,6 +1884,50 @@ pub struct DraftTransactionBoundary {
     pub status: DraftStatus,
 }
 
+/// Explicit recovery policy used when opening a persistent draft store whose
+/// persisted drafts were created under a different semantic snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftStoreRecoveryPolicy {
+    /// Fail closed when persisted state targets another snapshot.
+    FailOnSnapshotMismatch,
+    /// Explicitly discard non-terminal drafts bound to other snapshots and
+    /// rebind the store header to the supplied snapshot.
+    DiscardIncompatibleDrafts,
+}
+
+impl DraftStoreRecoveryPolicy {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FailOnSnapshotMismatch => "fail_on_snapshot_mismatch",
+            Self::DiscardIncompatibleDrafts => "discard_incompatible_drafts",
+        }
+    }
+}
+
+/// Observable status of a persistent draft store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftStoreStatus {
+    pub snapshot_id: String,
+    pub store_revision: u64,
+    pub active_draft_count: usize,
+    pub terminal_draft_count: usize,
+    pub committed_aggregate_count: usize,
+}
+
+/// Result of opening/recovering a persistent draft store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftStoreRecoveryReport {
+    pub snapshot_id: String,
+    pub store_revision: u64,
+    pub active_draft_count: usize,
+    pub terminal_draft_count: usize,
+    pub committed_aggregate_count: usize,
+    pub removed_temp_files: usize,
+    pub stale_lock_recovered: bool,
+    pub incompatible_drafts_discarded: usize,
+}
+
 /// Materialized BO View row returned by a draft/committed view read.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DraftViewRow {
