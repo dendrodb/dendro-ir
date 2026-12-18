@@ -175,9 +175,11 @@ View 是查询和 API 可见的语义对象：
   - `enum(a,b,...)` 或 `ref` 到 `Type` 声明；
   - 复合类型：`ref` 到一个 `form: struct` 的 `Type`（如 `Money`、`Address`），拥有
     稳定子字段 ID；逻辑上一个字段，物理展开由 Binding 负责；字段类型必须是内置
-    逻辑类型、已声明 Type 或 `type:<id>`，Type 成员引用需解析且无环；复合字段可经
-    Binding JSON 列/`column + jsonPath` 存储并以 `member` 表达式读取标量成员
-    （lowering 合并为一次 JSON 路径提取；多列物理展开与嵌套 struct 成员仍为后续）；
+    逻辑类型、已声明 Type 或 `type:<id>`，Type 成员引用需解析且无环；复合字段支持
+    Binding JSON 列/`column + jsonPath`、多列物理展开（`members` 递归映射每个子成员
+    到独立物理列/JSON 路径/join），以及嵌套 struct 成员（`member` 可嵌套表达式或
+    点分成员路径，lowering 沿 `ResolvedCompositeMember` 树解析到叶子物理源并合并
+    JSON 路径，一次提取）；叶子成员必须为纯物理列/JSON/join 或显式失败关闭；
   - 关联/引用类型必须显式声明，不把物理外键当作类型语义。
 - `kind: Type` 的声明示例：
 
@@ -650,11 +652,23 @@ write:
 - `target` 是实体引用；扩展字段通过目标实体的 Binding 覆盖（扩展字段的字段 ID/name
   也在 `fields` 中映射），不单独创建物理实体。
 - `fields` 的值可为物理列名，或 `{ column: <列> }` / `{ expr: <结构化 IR 对象> }`
-  / `{ column: <列>, jsonPath: <受限点分路径> }` / `{ join: <join-id>, column: <列>,
-  jsonPath?: <路径> }`；`jsonPath` 必须伴随物理列且不能与 `expr` 组合，编译为
-  `ResolvedSemanticColumn.json_path` 并通过 `std.json_get` lowering（按目标方言发射
-  JSON 提取）；受限路径支持标识符与数组下标，复杂 key 路径后续显式扩展；非
-  `derived` 字段必须在每个有效 Binding 中恰有一个值来源。
+  / `{ column: <列>, jsonPath: <结构化 JSON 路径> }` / `{ join: <join-id>, column:
+  <列>, jsonPath?: <路径> }`，复合 struct 字段还可使用递归
+  `{ members: { <member-id>: <binding-field> | { members: ... } } }`：
+  - `members` 仅允许用于声明为 `form: struct` 的逻辑类型，必须按 Type 成员完整覆盖
+    （未知/缺失成员 fail-closed），与同层 `column/expr/jsonPath/join` 互斥；叶子成员
+    可使用物理列/JSON 路径/join，嵌套 struct 成员可继续 `members` 或单列 JSON 绑定；
+  - 解析结果在 `ResolvedSemanticColumn.members: ResolvedCompositeMember[]` 递归记录
+    `field_id/type_name/nullable/physical_column/json_path/join`；JSON/direct 列绑定
+    自动推导嵌套成员完整路径（如 `addr.geo.lat`）；多列展开的成员各自指向物理列，
+    lowering 通过 `member` 链直接选择叶子列，无需猜测；
+  - `jsonPath` 必须伴随物理列且不能与 `expr` 组合，编译为
+    `ResolvedSemanticColumn.json_path` 并通过 `std.json_get` lowering（按目标方言发射
+    JSON 提取）；JSON 路径 grammar 由 IR `parse_json_path` 统一解析为
+    `JsonPathSegment::{Key, Index}`：支持标识符、`items.0` 旧式数组下标、`items[0]`、
+    `meta["display name"]` / `meta['a.b']` 带引号 key（JSON 风格转义与 `\uXXXX`），
+    可选 `$` 前缀；PG 数组路径按键/索引逐个转义，MySQL/SQLite/DuckDB JSONPath 对特殊
+    key 使用 quoted member；非 `derived` 字段必须在每个有效 Binding 中恰有一个值来源。
 - `joins` 是 Binding 内的可复用结构化物理关系计划：`id` 唯一、`relation` 只在此处
   引用物理 relation、`kind ∈ {left, inner}`（默认 left）、`on` 为非空且不重复的
   `{ left: base-column, right: joined-column }` 物理列等值对。join 字段要求 `column`
@@ -1009,9 +1023,9 @@ scope active/epoch 指针、写前 journal + 原子 rename 提交点与崩溃恢
 
 ## 11. 非目标与后续工作
 
-- 表达式集合扩展：复合类型多列/嵌套成员物理展开、复杂 JSON key 路径、扩展表 join
-  的多跳/聚合关系计划（当前已支持单层 base↔joined 扩展表 left/inner join、View
-  单层 collection 字段 LEFT JOIN 展开与交叉集合查询）；
+- 表达式集合扩展：扩展表 join 的多跳/聚合关系计划（当前已支持单层 base↔joined
+  扩展表 left/inner join、View 单层 collection 字段 LEFT JOIN 展开与交叉集合查询、
+  复合类型多列/嵌套 struct 成员物理展开与复杂 JSON key 路径）；
 - 写入/DML policy 执行、字段脱敏/掩码与原生 RLS attestation 门禁/lowering 已实现
   （SELECT/DML read/write row policy、PG attested native_rls 下推、其余方言
   fail-closed）；RLS policy 审计矩阵仍属后续；

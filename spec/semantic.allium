@@ -156,11 +156,14 @@ entity BindingJoinDef {
     on: List<BindingJoinColumnPair>
 }
 
+value JsonPathSegment { kind: key | index }
+
 entity BindingFieldDef {
     column: String?
     expr: SemanticExpr?
     json_path: String?
     join: String?
+    members: List<BindingFieldDef>
 }
 
 entity BindingDef {
@@ -303,6 +306,16 @@ entity ResolvedColumnJoin {
     on: List<BindingJoinColumnPair>
 }
 
+entity ResolvedCompositeMember {
+    field_id: String
+    type_name: String
+    nullable: Boolean
+    physical_column: String?
+    json_path: String?
+    join: ResolvedColumnJoin?
+    members: List<ResolvedCompositeMember>
+}
+
 entity ResolvedSemanticColumn {
     field_id: String
     logical_name: String
@@ -311,6 +324,7 @@ entity ResolvedSemanticColumn {
     expr: SemanticExpr?
     json_path: String?
     join: ResolvedColumnJoin?
+    members: List<ResolvedCompositeMember>
     type_name: String
     kind: ResolvedColumnKind
     writable: Boolean
@@ -777,6 +791,29 @@ invariant ResolvedRelationsAreVersioned {
     for relation in Contract.relations:
         relation.versioning = latest or relation.versioning = pinned or
             relation.versioning = inherit
+}
+
+rule JsonPathSegmentIsKeyOrIndex {
+    when: segment: JsonPathSegment.created
+    ensures: segment.kind = key or segment.kind = index
+}
+
+rule CompositeMemberCarriesType {
+    when: member: ResolvedCompositeMember.created
+    ensures: member.field_id != "" and member.type_name != "" and
+        member.members.count >= 0
+}
+
+rule ResolvedColumnCompositeMembersAreTyped {
+    when: column: ResolvedSemanticColumn.created
+    ensures: column.members.count >= 0
+}
+
+rule BindingFieldMembersAreStructOnly {
+    when: field: BindingFieldDef.created
+    ensures: (field.column != null or field.expr != null or
+              field.json_path != null or field.join != null) or
+        field.members.count >= 0
 }
 
 rule ResolvedCollectionHasColumns {

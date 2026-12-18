@@ -488,7 +488,7 @@ pub struct BindingFieldDef {
     pub column: Option<String>,
     #[serde(default)]
     pub expr: Option<SemanticExpr>,
-    /// Optional dot-separated JSON path inside the physical column
+    /// Optional structured JSON path inside the physical column
     /// (requires `column`; scalar extraction uses `std.json_get`).
     #[serde(default)]
     pub json_path: Option<String>,
@@ -496,6 +496,286 @@ pub struct BindingFieldDef {
     /// joined relation.
     #[serde(default)]
     pub join: Option<String>,
+    /// Recursive member bindings for a composite/struct logical field
+    /// (multi-column or nested struct physical expansion).  Mutually
+    /// exclusive with column/expr/jsonPath/join at the same node.
+    #[serde(default)]
+    pub members: BTreeMap<String, BindingFieldDef>,
+}
+
+/// One segment of a structured JSON path.  Keys and array indices are kept
+/// distinct so dotted/space/hyphen/bracket key names are not guessed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum JsonPathSegment {
+    Key { key: String },
+    Index { index: u64 },
+}
+
+/// Parse the canonical semantic JSON path grammar into typed segments.
+///
+/// Accepted forms combine simple identifiers (`account.tier`), legacy numeric
+/// dots (`items.0.code` => array index), bracket indices (`items[0]`), and
+/// quoted bracket keys (`meta["display name"]`, `meta['a.b']`, with JSON-style
+/// escapes) with an optional leading `$`.
+pub fn parse_json_path(path: &str) -> MetaResult<Vec<JsonPathSegment>> {
+    if path.is_empty() || path.len() > 512 {
+        return Err(MetaError::new("JSON path must be 1..=512 characters"));
+    }
+    let chars: Vec<char> = path.chars().collect();
+    let mut index = 0usize;
+    let had_root = chars.first() == Some(&'$');
+    if had_root {
+        index += 1;
+        if index < chars.len() && chars[index] != '.' && chars[index] != '[' {
+            return Err(MetaError::new(format!(
+                "JSON path `{path}` must use `.` or `[` after `$`"
+            )));
+        }
+    }
+    let mut segments = Vec::new();
+    let mut first = true;
+    while index < chars.len() {
+        if segments.len() >= 32 {
+            return Err(MetaError::new(format!(
+                "JSON path `{path}` exceeds 32 segments"
+            )));
+        }
+        match chars[index] {
+            '.' => {
+                if first && !had_root {
+                    return Err(MetaError::new(format!(
+                        "JSON path `{path}` cannot start with `.`"
+                    )));
+                }
+                first = false;
+                index += 1;
+                if index >= chars.len() || chars[index] == '.' {
+                    return Err(MetaError::new(format!(
+                        "JSON path `{path}` contains an empty segment"
+                    )));
+                }
+                if chars[index].is_ascii_alphabetic() || chars[index] == '_' {
+                    let start = index;
+                    index += 1;
+                    while index < chars.len()
+                        && (chars[index].is_ascii_alphanumeric() || chars[index] == '_')
+                    {
+                        index += 1;
+                    }
+                    let key: String = chars[start..index].iter().collect();
+                    segments.push(JsonPathSegment::Key { key });
+                } else if chars[index].is_ascii_digit() {
+                    let start = index;
+                    while index < chars.len() && chars[index].is_ascii_digit() {
+                        index += 1;
+                    }
+                    if index < chars.len()
+                        && (chars[index].is_ascii_alphanumeric() || chars[index] == '_')
+                    {
+                        return Err(MetaError::new(format!(
+                            "JSON path `{path}` segment must be an identifier or array index"
+                        )));
+                    }
+                    let text: String = chars[start..index].iter().collect();
+                    let value = text.parse::<u64>().map_err(|_| {
+                        MetaError::new(format!(
+                            "JSON path `{path}` array index `{text}` is out of range"
+                        ))
+                    })?;
+                    segments.push(JsonPathSegment::Index { index: value });
+                } else {
+                    return Err(MetaError::new(format!(
+                        "JSON path `{path}` segment must be an identifier or array index"
+                    )));
+                }
+            }
+            '[' => {
+                first = false;
+                index += 1;
+                if index >= chars.len() {
+                    return Err(MetaError::new(format!(
+                        "JSON path `{path}` has an unterminated `[` segment"
+                    )));
+                }
+                if chars[index] == '"' || chars[index] == '\'' {
+                    let quote = chars[index];
+                    index += 1;
+                    let (key, next) = parse_json_path_quoted(&chars, index, quote, path)?;
+                    index = next;
+                    if index >= chars.len() || chars[index] != ']' {
+                        return Err(MetaError::new(format!(
+                            "JSON path `{path}` quoted key requires closing `]`"
+                        )));
+                    }
+                    index += 1;
+                    segments.push(JsonPathSegment::Key { key });
+                } else if chars[index].is_ascii_digit() {
+                    let start = index;
+                    while index < chars.len() && chars[index].is_ascii_digit() {
+                        index += 1;
+                    }
+                    if index >= chars.len() || chars[index] != ']' {
+                        return Err(MetaError::new(format!(
+                            "JSON path `{path}` array index requires closing `]`"
+                        )));
+                    }
+                    let text: String = chars[start..index].iter().collect();
+                    let value = text.parse::<u64>().map_err(|_| {
+                        MetaError::new(format!(
+                            "JSON path `{path}` array index `{text}` is out of range"
+                        ))
+                    })?;
+                    index += 1;
+                    segments.push(JsonPathSegment::Index { index: value });
+                } else {
+                    return Err(MetaError::new(format!(
+                        "JSON path `{path}` bracket segment must be a quoted key or array index"
+                    )));
+                }
+            }
+            _ if first => {
+                if chars[index].is_ascii_alphabetic() || chars[index] == '_' {
+                    let start = index;
+                    index += 1;
+                    while index < chars.len()
+                        && (chars[index].is_ascii_alphanumeric() || chars[index] == '_')
+                    {
+                        index += 1;
+                    }
+                    let key: String = chars[start..index].iter().collect();
+                    segments.push(JsonPathSegment::Key { key });
+                } else if chars[index].is_ascii_digit() {
+                    let start = index;
+                    while index < chars.len() && chars[index].is_ascii_digit() {
+                        index += 1;
+                    }
+                    let text: String = chars[start..index].iter().collect();
+                    let value = text.parse::<u64>().map_err(|_| {
+                        MetaError::new(format!(
+                            "JSON path `{path}` array index `{text}` is out of range"
+                        ))
+                    })?;
+                    segments.push(JsonPathSegment::Index { index: value });
+                } else {
+                    return Err(MetaError::new(format!(
+                        "JSON path `{path}` segment must be an identifier or array index"
+                    )));
+                }
+                first = false;
+            }
+            other => {
+                return Err(MetaError::new(format!(
+                    "JSON path `{path}` has unexpected character `{other}`"
+                )))
+            }
+        }
+    }
+    if segments.is_empty() {
+        return Err(MetaError::new("JSON path must contain at least one segment"));
+    }
+    Ok(segments)
+}
+
+fn parse_json_path_quoted(
+    chars: &[char],
+    mut index: usize,
+    quote: char,
+    path: &str,
+) -> MetaResult<(String, usize)> {
+    let mut out = String::new();
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch == quote {
+            return Ok((out, index + 1));
+        }
+        if ch == '\\' {
+            index += 1;
+            if index >= chars.len() {
+                return Err(MetaError::new(format!(
+                    "JSON path `{path}` has an incomplete escape sequence"
+                )));
+            }
+            match chars[index] {
+                '\\' => out.push('\\'),
+                '"' => out.push('"'),
+                '\'' => out.push('\''),
+                '/' => out.push('/'),
+                'b' => out.push('\u{8}'),
+                'f' => out.push('\u{c}'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                'u' => {
+                    if index + 4 >= chars.len() {
+                        return Err(MetaError::new(format!(
+                            "JSON path `{path}` has an incomplete unicode escape"
+                        )));
+                    }
+                    let hex: String = chars[index + 1..index + 5].iter().collect();
+                    let code = u32::from_str_radix(&hex, 16).map_err(|_| {
+                        MetaError::new(format!(
+                            "JSON path `{path}` has invalid unicode escape `\\u{hex}`"
+                        ))
+                    })?;
+                    index += 4;
+                    if (0xD800..=0xDBFF).contains(&code) {
+                        if index + 6 >= chars.len()
+                            || chars[index + 1] != '\\'
+                            || chars[index + 2] != 'u'
+                        {
+                            return Err(MetaError::new(format!(
+                                "JSON path `{path}` has an unpaired high surrogate"
+                            )));
+                        }
+                        let low_hex: String = chars[index + 3..index + 7].iter().collect();
+                        let low = u32::from_str_radix(&low_hex, 16).map_err(|_| {
+                            MetaError::new(format!(
+                                "JSON path `{path}` has invalid unicode escape `\\u{low_hex}`"
+                            ))
+                        })?;
+                        if !(0xDC00..=0xDFFF).contains(&low) {
+                            return Err(MetaError::new(format!(
+                                "JSON path `{path}` has an invalid low surrogate"
+                            )));
+                        }
+                        let scalar = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                        let ch = char::from_u32(scalar).ok_or_else(|| {
+                            MetaError::new(format!(
+                                "JSON path `{path}` has an invalid unicode scalar"
+                            ))
+                        })?;
+                        out.push(ch);
+                        index += 6;
+                    } else {
+                        let ch = char::from_u32(code).ok_or_else(|| {
+                            MetaError::new(format!(
+                                "JSON path `{path}` has an invalid unicode scalar"
+                            ))
+                        })?;
+                        out.push(ch);
+                    }
+                }
+                other => {
+                    return Err(MetaError::new(format!(
+                        "JSON path `{path}` has unsupported escape `\\{other}`"
+                    )))
+                }
+            }
+            index += 1;
+        } else {
+            if ch.is_control() {
+                return Err(MetaError::new(format!(
+                    "JSON path `{path}` quoted key contains a control character"
+                )));
+            }
+            out.push(ch);
+            index += 1;
+        }
+    }
+    Err(MetaError::new(format!(
+        "JSON path `{path}` has an unterminated quoted key"
+    )))
 }
 
 impl BindingFieldDef {
@@ -1542,6 +1822,26 @@ pub struct ResolvedColumnJoin {
     pub on: Vec<BindingJoinColumnPair>,
 }
 
+/// One resolved leaf/intermediate member of a composite struct field.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedCompositeMember {
+    pub field_id: String,
+    #[serde(default)]
+    pub type_name: String,
+    #[serde(default)]
+    pub nullable: bool,
+    /// Leaf physical column (None for intermediate struct members).
+    #[serde(default)]
+    pub physical_column: Option<String>,
+    /// Full JSON path relative to the physical column root.
+    #[serde(default)]
+    pub json_path: Option<String>,
+    #[serde(default)]
+    pub join: Option<ResolvedColumnJoin>,
+    #[serde(default)]
+    pub members: BTreeMap<String, ResolvedCompositeMember>,
+}
+
 /// One resolved field column exposed to the query binder.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResolvedSemanticColumn {
@@ -1561,6 +1861,9 @@ pub struct ResolvedSemanticColumn {
     /// is a column on the joined relation.
     #[serde(default)]
     pub join: Option<ResolvedColumnJoin>,
+    /// Recursive composite member bindings for struct-typed fields.
+    #[serde(default)]
+    pub members: BTreeMap<String, ResolvedCompositeMember>,
     #[serde(default)]
     pub type_name: String,
     pub kind: ResolvedColumnKind,
@@ -2080,6 +2383,272 @@ impl SemanticCatalogSnapshot {
         }
     }
 
+    fn resolve_struct_type(&self, type_name: &str) -> Option<&SemanticTypeDef> {
+        let id = type_name
+            .trim()
+            .strip_prefix("type:")
+            .unwrap_or(type_name.trim());
+        self.types
+            .get(id)
+            .filter(|definition| definition.form == SemanticTypeForm::Struct)
+    }
+
+    fn resolve_member_join(
+        &self,
+        binding: &BindingDef,
+        mapping: &BindingFieldDef,
+        label: &str,
+    ) -> MetaResult<Option<ResolvedColumnJoin>> {
+        let Some(join_id) = mapping.join.as_deref() else {
+            return Ok(None);
+        };
+        let Some(definition) = binding.joins.get(join_id) else {
+            return Err(MetaError::new(format!(
+                "{label}: references unknown join `{join_id}`"
+            )));
+        };
+        let has_column = mapping
+            .column
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|column| !column.is_empty());
+        if !has_column {
+            return Err(MetaError::new(format!(
+                "{label}: join mapping requires a column"
+            )));
+        }
+        if definition.relation.trim().is_empty() || definition.on.is_empty() {
+            return Err(MetaError::new(format!(
+                "{label}: join `{join_id}` requires a relation and non-empty on pairs"
+            )));
+        }
+        if definition
+            .on
+            .iter()
+            .any(|pair| pair.left.trim().is_empty() || pair.right.trim().is_empty())
+        {
+            return Err(MetaError::new(format!(
+                "{label}: join `{join_id}` has an empty join column"
+            )));
+        }
+        Ok(Some(ResolvedColumnJoin {
+            join_id: join_id.to_string(),
+            relation: definition.relation_table_name(),
+            kind: definition.kind,
+            on: definition.on.clone(),
+        }))
+    }
+
+    fn join_json_path_member(base: Option<&str>, member: &str) -> String {
+        let mut encoded = String::new();
+        let simple = !member.is_empty()
+            && member
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+            && member
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+        if simple {
+            if let Some(base) = base.filter(|base| !base.is_empty()) {
+                encoded.push_str(base);
+                encoded.push('.');
+            }
+            encoded.push_str(member);
+            return encoded;
+        }
+        if let Some(base) = base.filter(|base| !base.is_empty()) {
+            encoded.push_str(base);
+        }
+        encoded.push_str("[\"");
+        for ch in member.chars() {
+            match ch {
+                '\\' => encoded.push_str("\\\\"),
+                '"' => encoded.push_str("\\\""),
+                _ => encoded.push(ch),
+            }
+        }
+        encoded.push_str("\"]");
+        encoded
+    }
+
+    fn build_json_composite_members(
+        &self,
+        type_name: &str,
+        column: &str,
+        json_path: Option<&str>,
+        join: &Option<ResolvedColumnJoin>,
+        label: &str,
+        depth: usize,
+    ) -> MetaResult<BTreeMap<String, ResolvedCompositeMember>> {
+        if depth > 32 {
+            return Err(MetaError::new(format!(
+                "{label}: composite Type nesting exceeds 32 levels"
+            )));
+        }
+        let Some(type_def) = self.resolve_struct_type(type_name) else {
+            return Ok(BTreeMap::new());
+        };
+        let mut out = BTreeMap::new();
+        for field in &type_def.fields {
+            let member_path = Self::join_json_path_member(json_path, &field.id);
+            let child_is_struct = self.resolve_struct_type(&field.type_name).is_some();
+            let members = if child_is_struct {
+                self.build_json_composite_members(
+                    &field.type_name,
+                    column,
+                    Some(&member_path),
+                    join,
+                    &format!("{label}.{}", field.id),
+                    depth + 1,
+                )?
+            } else {
+                BTreeMap::new()
+            };
+            out.insert(
+                field.id.clone(),
+                ResolvedCompositeMember {
+                    field_id: field.id.clone(),
+                    type_name: field.type_name.clone(),
+                    nullable: field.nullable,
+                    physical_column: (!child_is_struct).then(|| column.to_string()),
+                    json_path: (!child_is_struct).then_some(member_path),
+                    join: (!child_is_struct).then(|| join.clone()).flatten(),
+                    members,
+                },
+            );
+        }
+        Ok(out)
+    }
+
+    fn build_mapped_composite_members(
+        &self,
+        type_name: &str,
+        binding: &BindingDef,
+        mapping: &BindingFieldDef,
+        label: &str,
+        depth: usize,
+    ) -> MetaResult<BTreeMap<String, ResolvedCompositeMember>> {
+        if depth > 32 {
+            return Err(MetaError::new(format!(
+                "{label}: composite member binding nesting exceeds 32 levels"
+            )));
+        }
+        let Some(type_def) = self.resolve_struct_type(type_name) else {
+            return Err(MetaError::new(format!(
+                "{label}: type `{type_name}` is not a declared struct Type"
+            )));
+        };
+        for key in mapping.members.keys() {
+            if !type_def
+                .fields
+                .iter()
+                .any(|field| field.id.eq_ignore_ascii_case(key))
+            {
+                return Err(MetaError::new(format!(
+                    "{label}: composite type `{}` has no member `{key}`",
+                    type_def.id
+                )));
+            }
+        }
+        let mut out = BTreeMap::new();
+        for field in &type_def.fields {
+            let member_mapping = mapping
+                .members
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(&field.id))
+                .map(|(_, value)| value)
+                .ok_or_else(|| {
+                    MetaError::new(format!(
+                        "{label}: missing binding for composite member `{}`",
+                        field.id
+                    ))
+                })?;
+            let member_label = format!("{label}.{}", field.id);
+            let is_struct = self.resolve_struct_type(&field.type_name).is_some();
+            if !member_mapping.members.is_empty() {
+                if !is_struct {
+                    return Err(MetaError::new(format!(
+                        "{member_label}: `members` binding requires a struct Type, got `{}`",
+                        field.type_name
+                    )));
+                }
+                let members = self.build_mapped_composite_members(
+                    &field.type_name,
+                    binding,
+                    member_mapping,
+                    &member_label,
+                    depth + 1,
+                )?;
+                out.insert(
+                    field.id.clone(),
+                    ResolvedCompositeMember {
+                        field_id: field.id.clone(),
+                        type_name: field.type_name.clone(),
+                        nullable: field.nullable,
+                        physical_column: None,
+                        json_path: None,
+                        join: None,
+                        members,
+                    },
+                );
+                continue;
+            }
+            if member_mapping.expr.is_some() {
+                return Err(MetaError::new(format!(
+                    "{member_label}: composite member binding cannot use `expr`; use column/jsonPath/members"
+                )));
+            }
+            let Some(column) = member_mapping
+                .column
+                .as_deref()
+                .map(str::trim)
+                .filter(|column| !column.is_empty())
+            else {
+                return Err(MetaError::new(format!(
+                    "{member_label}: composite member binding needs a column, jsonPath or nested members"
+                )));
+            };
+            let join = self.resolve_member_join(binding, member_mapping, &member_label)?;
+            if is_struct {
+                let members = self.build_json_composite_members(
+                    &field.type_name,
+                    column,
+                    member_mapping.json_path.as_deref(),
+                    &join,
+                    &member_label,
+                    depth + 1,
+                )?;
+                out.insert(
+                    field.id.clone(),
+                    ResolvedCompositeMember {
+                        field_id: field.id.clone(),
+                        type_name: field.type_name.clone(),
+                        nullable: field.nullable,
+                        physical_column: None,
+                        json_path: None,
+                        join: None,
+                        members,
+                    },
+                );
+            } else {
+                out.insert(
+                    field.id.clone(),
+                    ResolvedCompositeMember {
+                        field_id: field.id.clone(),
+                        type_name: field.type_name.clone(),
+                        nullable: field.nullable,
+                        physical_column: Some(column.to_string()),
+                        json_path: member_mapping.json_path.clone(),
+                        join,
+                        members: BTreeMap::new(),
+                    },
+                );
+            }
+        }
+        Ok(out)
+    }
+
     fn resolve_entity_relation(
         &self,
         entity: &EntityDef,
@@ -2151,10 +2720,52 @@ impl SemanticCatalogSnapshot {
             } else {
                 kind
             };
+            let members = if field.derived.is_some() || !self.resolve_struct_type(&field.type_name).is_some() {
+                BTreeMap::new()
+            } else if let Some(mapping) = binding_field {
+                let label = format!("binding `{}` field `{}`", binding.id, field.id);
+                if !mapping.members.is_empty() {
+                    if mapping.column.is_some()
+                        || mapping.expr.is_some()
+                        || mapping.json_path.is_some()
+                        || mapping.join.is_some()
+                    {
+                        return Err(MetaError::new(format!(
+                            "{label}: composite `members` binding cannot combine column/expr/jsonPath/join"
+                        )));
+                    }
+                    self.build_mapped_composite_members(
+                        &field.type_name,
+                        binding,
+                        mapping,
+                        &label,
+                        0,
+                    )?
+                } else if mapping.expr.is_none() {
+                    if let Some(column) = physical_column.as_deref() {
+                        self.build_json_composite_members(
+                            &field.type_name,
+                            column,
+                            json_path.as_deref(),
+                            &join,
+                            &label,
+                            0,
+                        )?
+                    } else {
+                        BTreeMap::new()
+                    }
+                } else {
+                    BTreeMap::new()
+                }
+            } else {
+                BTreeMap::new()
+            };
+            let has_composite_members = !members.is_empty();
             if !all_columns
                 && column_kind != ResolvedColumnKind::Derived
                 && physical_column.is_none()
                 && expr.is_none()
+                && !has_composite_members
             {
                 // Missing value source: leave it out for view projection
                 // resolution; declarations should have failed validation earlier.
@@ -2168,6 +2779,7 @@ impl SemanticCatalogSnapshot {
                 expr,
                 json_path,
                 join,
+                members,
                 type_name: field.type_name.clone(),
                 kind: column_kind,
                 writable: field.writable,
@@ -2759,6 +3371,7 @@ impl SemanticCatalogSnapshot {
                             expr: None,
                             json_path: None,
                             join: Some(join.clone()),
+                            members: BTreeMap::new(),
                             type_name: member_column.type_name.clone(),
                             kind: ResolvedColumnKind::Collection,
                             writable: false,
@@ -2792,6 +3405,7 @@ impl SemanticCatalogSnapshot {
                         expr: None,
                         json_path: None,
                         join: Some(join),
+                        members: BTreeMap::new(),
                         type_name: member_column.type_name.clone(),
                         kind: ResolvedColumnKind::Collection,
                         writable: false,
@@ -2819,6 +3433,7 @@ impl SemanticCatalogSnapshot {
                     expr: field.derived.clone(),
                     json_path: None,
                     join: None,
+                    members: BTreeMap::new(),
                     type_name: field.type_name.clone(),
                     kind: ResolvedColumnKind::View,
                     writable: field.writable,
@@ -2848,6 +3463,7 @@ impl SemanticCatalogSnapshot {
                         expr: field.derived.clone(),
                         json_path: None,
                         join: None,
+                        members: BTreeMap::new(),
                         type_name: field.type_name.clone(),
                         kind: ResolvedColumnKind::View,
                         writable: field.writable,

@@ -95,6 +95,7 @@ fn snapshot() -> SemanticCatalogSnapshot {
                         expr: None,
                         json_path: None,
                         join: None,
+                        members: BTreeMap::new(),
                     },
                 ),
                 (
@@ -104,6 +105,7 @@ fn snapshot() -> SemanticCatalogSnapshot {
                         expr: None,
                         json_path: None,
                         join: None,
+                        members: BTreeMap::new(),
                     },
                 ),
                 (
@@ -113,6 +115,7 @@ fn snapshot() -> SemanticCatalogSnapshot {
                         expr: None,
                         json_path: None,
                         join: None,
+                        members: BTreeMap::new(),
                     },
                 ),
             ]),
@@ -332,6 +335,7 @@ fn collection_snapshot() -> SemanticCatalogSnapshot {
                         expr: None,
                         json_path: None,
                         join: None,
+                        members: BTreeMap::new(),
                     },
                 )
             })
@@ -908,6 +912,7 @@ fn package_contract_and_extension_table_binding_resolution() {
                         expr: None,
                         json_path: None,
                         join: None,
+                        members: BTreeMap::new(),
                     },
                 ),
                 (
@@ -917,6 +922,7 @@ fn package_contract_and_extension_table_binding_resolution() {
                         expr: None,
                         json_path: None,
                         join: None,
+                        members: BTreeMap::new(),
                     },
                 ),
             ]),
@@ -1241,4 +1247,279 @@ fn policy_audit_matrix_reports_lanes_masks_and_fail_closed_entries() {
     assert!(native.fail_closed);
     assert!(native.reason.as_deref().unwrap_or("").contains("unsupported for dialect"));
     assert_eq!(matrix.fail_closed_count, 1);
+}
+
+
+#[test]
+fn json_path_parser_supports_complex_quoted_keys_and_nested_indices() {
+    assert_eq!(
+        parse_json_path("account.tier").unwrap(),
+        vec![
+            JsonPathSegment::Key { key: "account".into() },
+            JsonPathSegment::Key { key: "tier".into() }
+        ]
+    );
+    assert_eq!(
+        parse_json_path("items.0.code").unwrap(),
+        vec![
+            JsonPathSegment::Key { key: "items".into() },
+            JsonPathSegment::Index { index: 0 },
+            JsonPathSegment::Key { key: "code".into() }
+        ]
+    );
+    assert_eq!(
+        parse_json_path("items[0][12].code").unwrap(),
+        vec![
+            JsonPathSegment::Key { key: "items".into() },
+            JsonPathSegment::Index { index: 0 },
+            JsonPathSegment::Index { index: 12 },
+            JsonPathSegment::Key { key: "code".into() }
+        ]
+    );
+    assert_eq!(
+        parse_json_path("$['meta']['display name'].value").unwrap(),
+        vec![
+            JsonPathSegment::Key { key: "meta".into() },
+            JsonPathSegment::Key { key: "display name".into() },
+            JsonPathSegment::Key { key: "value".into() }
+        ]
+    );
+    assert_eq!(
+        parse_json_path(r#"meta["a.b"]["x.b\"y"]["0"]"#).unwrap(),
+        vec![
+            JsonPathSegment::Key { key: "meta".into() },
+            JsonPathSegment::Key { key: "a.b".into() },
+            JsonPathSegment::Key { key: "x.b\"y".into() },
+            JsonPathSegment::Key { key: "0".into() }
+        ]
+    );
+    assert_eq!(
+        parse_json_path(r#"meta["\u0061"]["\uD83D\uDE00"]"#).unwrap(),
+        vec![
+            JsonPathSegment::Key { key: "meta".into() },
+            JsonPathSegment::Key { key: "a".into() },
+            JsonPathSegment::Key { key: "😀".into() }
+        ]
+    );
+    let err = parse_json_path("bad..path").unwrap_err();
+    assert!(err.message.contains("empty segment"), "{}", err.message);
+    assert!(parse_json_path("").is_err());
+    assert!(parse_json_path("meta[").is_err());
+    assert!(parse_json_path("meta[\"unterminated]").is_err());
+    assert!(parse_json_path("meta[]").is_err());
+    assert!(parse_json_path("meta[\"bad\\q\"]").is_err());
+    assert!(parse_json_path("meta[\"\\u12\"]").is_err());
+}
+
+#[test]
+fn composite_member_resolution_expands_multi_column_and_nested_json_bindings() {
+    let mut snapshot = SemanticCatalogSnapshot::default();
+    snapshot.scope = "default".into();
+    snapshot.snapshot_id = "snap_composite".into();
+    snapshot.types.insert(
+        "common.Geo".into(),
+        SemanticTypeDef {
+            id: "common.Geo".into(),
+            form: SemanticTypeForm::Struct,
+            fields: vec![
+                SemanticTypeField {
+                    id: "lat".into(),
+                    type_name: "string(16)".into(),
+                    nullable: false,
+                },
+                SemanticTypeField {
+                    id: "lng".into(),
+                    type_name: "string(16)".into(),
+                    nullable: false,
+                },
+            ],
+            variants: Vec::new(),
+            provenance: Vec::new(),
+        },
+    );
+    snapshot.types.insert(
+        "common.Address".into(),
+        SemanticTypeDef {
+            id: "common.Address".into(),
+            form: SemanticTypeForm::Struct,
+            fields: vec![
+                SemanticTypeField {
+                    id: "street".into(),
+                    type_name: "string(64)".into(),
+                    nullable: false,
+                },
+                SemanticTypeField {
+                    id: "geo".into(),
+                    type_name: "type:common.Geo".into(),
+                    nullable: true,
+                },
+            ],
+            variants: Vec::new(),
+            provenance: Vec::new(),
+        },
+    );
+    snapshot.types.insert(
+        "common.Money".into(),
+        SemanticTypeDef {
+            id: "common.Money".into(),
+            form: SemanticTypeForm::Struct,
+            fields: vec![
+                SemanticTypeField {
+                    id: "amount".into(),
+                    type_name: "decimal(18,2)".into(),
+                    nullable: false,
+                },
+                SemanticTypeField {
+                    id: "currency".into(),
+                    type_name: "string(3)".into(),
+                    nullable: false,
+                },
+            ],
+            variants: Vec::new(),
+            provenance: Vec::new(),
+        },
+    );
+    let mut entity = EntityDef {
+        id: "invoice".into(),
+        label: None,
+        versioning: RecordVersioning::Latest,
+        extensible: Default::default(),
+        keys: Vec::new(),
+        fields: vec![
+            SemanticFieldDef {
+                writable: false,
+                ..field("id", "integer")
+            },
+            SemanticFieldDef {
+                writable: false,
+                ..field("address", "type:common.Address")
+            },
+            SemanticFieldDef {
+                writable: false,
+                ..field("json_address", "type:common.Address")
+            },
+            SemanticFieldDef {
+                writable: false,
+                ..field("money", "type:common.Money")
+            },
+        ],
+        provenance: Vec::new(),
+    };
+    entity
+        .fields
+        .iter_mut()
+        .for_each(|field| field.writable = false);
+    snapshot.entities.insert("invoice".into(), entity);
+    let nested_member = |column: &str| BindingFieldDef {
+        column: Some(column.into()),
+        expr: None,
+        json_path: None,
+        join: None,
+        members: BTreeMap::new(),
+    };
+    let mut geo_members = BTreeMap::new();
+    geo_members.insert("lat".into(), nested_member("geo_lat"));
+    geo_members.insert("lng".into(), nested_member("geo_lng"));
+    let mut address_members = BTreeMap::new();
+    address_members.insert("street".into(), nested_member("street_col"));
+    address_members.insert(
+        "geo".into(),
+        BindingFieldDef {
+            column: None,
+            expr: None,
+            json_path: None,
+            join: None,
+            members: geo_members,
+        },
+    );
+    snapshot.bindings.insert(
+        "b.invoice".into(),
+        BindingDef {
+            id: "b.invoice".into(),
+            target: "entity:invoice".into(),
+            scope: BindingScope::default(),
+            relation: "invoices".into(),
+            joins: BTreeMap::new(),
+            fields: BTreeMap::from([
+                ("id".into(), nested_member("id")),
+                (
+                    "address".into(),
+                    BindingFieldDef {
+                        column: None,
+                        expr: None,
+                        json_path: None,
+                        join: None,
+                        members: address_members,
+                    },
+                ),
+                (
+                    "json_address".into(),
+                    BindingFieldDef {
+                        column: Some("addr_payload".into()),
+                        expr: None,
+                        json_path: Some("addr".into()),
+                        join: None,
+                        members: BTreeMap::new(),
+                    },
+                ),
+                (
+                    "money".into(),
+                    BindingFieldDef {
+                        column: Some("money_payload".into()),
+                        expr: None,
+                        json_path: Some("money".into()),
+                        join: None,
+                        members: BTreeMap::new(),
+                    },
+                ),
+            ]),
+            write: None,
+            annotations: BTreeMap::new(),
+            provenance: Vec::new(),
+        },
+    );
+
+    let resolved = snapshot
+        .resolve_relation("invoice", Dialect::Pg)
+        .expect("resolve")
+        .expect("invoice resolves");
+    let address = resolved.column("address").expect("address column");
+    assert_eq!(address.kind, ResolvedColumnKind::Base);
+    assert!(address.physical_column.is_none());
+    assert!(address.json_path.is_none());
+    let street = &address.members["street"];
+    assert_eq!(street.type_name, "string(64)");
+    assert_eq!(street.physical_column.as_deref(), Some("street_col"));
+    assert!(street.json_path.is_none());
+    let geo = &address.members["geo"];
+    assert!(geo.physical_column.is_none());
+    assert_eq!(geo.members["lat"].physical_column.as_deref(), Some("geo_lat"));
+    assert_eq!(geo.members["lng"].physical_column.as_deref(), Some("geo_lng"));
+
+    let json_address = resolved.column("json_address").expect("json address");
+    assert_eq!(json_address.physical_column.as_deref(), Some("addr_payload"));
+    assert_eq!(json_address.json_path.as_deref(), Some("addr"));
+    assert_eq!(
+        json_address.members["street"].json_path.as_deref(),
+        Some("addr.street")
+    );
+    let json_geo = &json_address.members["geo"];
+    assert_eq!(
+        json_geo.members["lat"].json_path.as_deref(),
+        Some("addr.geo.lat")
+    );
+    assert_eq!(
+        json_geo.members["lat"].physical_column.as_deref(),
+        Some("addr_payload")
+    );
+
+    let money = resolved.column("money").expect("money column");
+    assert_eq!(
+        money.members["amount"].json_path.as_deref(),
+        Some("money.amount")
+    );
+    assert_eq!(
+        money.members["currency"].json_path.as_deref(),
+        Some("money.currency")
+    );
 }
