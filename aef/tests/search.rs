@@ -2,13 +2,13 @@
 //! search index declarations, provider boundary and snapshot lookups.
 
 use dendro_ir::caps::{lookup_target, Support};
-use dendro_ir::search::{
+use dendro_aef::search::{
     resolve_search_lane, search_capability_for_dialect, search_capability_matrix,
     search_sync_batch_hash, SearchHit, SearchIndexDef, SearchLane, SearchProvider,
     SearchProviderCapabilities, SearchRequest, SearchResponse, SearchSyncBatch,
     SearchSyncDocument,
 };
-use dendro_ir::semantic::SemanticCatalogSnapshot;
+use dendro_aef::semantic::SemanticCatalogSnapshot;
 use dendro_ir::{AttrKind, Constraint, Dialect};
 use std::collections::BTreeMap;
 use std::sync::Arc;

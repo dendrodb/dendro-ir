@@ -1,0 +1,32 @@
+-- allium: 3
+-- aef-context.allium
+--
+-- AEF rewrite context contract: physical metadata/observability from the
+-- database IR plus optional AEF semantic/search/query-governance/scope/access
+-- extensions.  The database IR itself never depends on AEF contracts.
+
+entity RewriteContext {
+    has_observability: Boolean
+    has_semantic: Boolean
+    has_search_provider: Boolean
+    has_query_limits: Boolean
+    has_cancel_token: Boolean
+    has_scope: Boolean
+    has_access: Boolean
+    has_native_rls_attestation: Boolean
+    stats_staleness_threshold_non_negative: Boolean
+}
+
+rule RewriteContextExtensionsAreOptional {
+    when: ctx: RewriteContext.created
+    ensures: (ctx.has_observability = true or ctx.has_observability = false) and
+        (ctx.has_semantic = true or ctx.has_semantic = false) and
+        (ctx.has_search_provider = true or ctx.has_search_provider = false) and
+        (ctx.has_query_limits = true or ctx.has_query_limits = false) and
+        (ctx.has_cancel_token = true or ctx.has_cancel_token = false) and
+        (ctx.has_scope = true or ctx.has_scope = false) and
+        (ctx.has_access = true or ctx.has_access = false) and
+        (ctx.has_native_rls_attestation = true or
+         ctx.has_native_rls_attestation = false) and
+        ctx.stats_staleness_threshold_non_negative = true
+}

@@ -7,7 +7,6 @@
 //! Design and migration plan: `docs/DESIGN-ir-v2-ssa.md`.
 
 pub mod adaptive;
-pub mod api_projection;
 pub mod analyze;
 pub mod arrow_chunk;
 pub mod auth;
@@ -39,7 +38,6 @@ pub mod lease;
 pub mod legalize;
 pub mod index_file;
 pub mod index_maint;
-pub mod import_export_job;
 pub mod index_store;
 pub mod lifecycle;
 pub mod memo;
@@ -59,7 +57,6 @@ pub mod pg;
 pub mod plan_cache;
 pub mod plan_key;
 pub mod protocol;
-pub mod query_governance;
 pub mod plan_passes;
 pub mod policy;
 pub mod raft;
@@ -79,9 +76,6 @@ pub mod scalar;
 pub mod schedule;
 pub mod scram;
 pub mod security;
-pub mod search;
-pub mod semantic;
-pub mod semantic_index;
 pub mod schema_std_gen;
 pub mod telemetry;
 pub mod tls;

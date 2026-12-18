@@ -37,6 +37,9 @@ HTAP 设计期对齐审计：docs/ALIGNMENT-htap-ir-design.md；Allium spec：sp
 RLS 支持现状：docs/ANALYSIS-rls-support.md（PG/Cockroach 原生；MySQL/SQLite/DuckDB/TiDB 无）。
 Cascades/Memo + operator-level bitcode VM 设计：docs/DESIGN-ir-cascades-bitcode-vm.md。
 优化器/执行骨架：`src/memo.rs`、`src/cascades.rs`、`src/exec_plan.rs`、`src/bitcode.rs`。
-语义层（实体 / 聚合与 root / 视图 / 扩展字段 / 记录版本化）关键设计：
-docs/DESIGN-semantic-layer.md；文本声明是语义关系权威源，物理 catalog 继续由
-spec/metadata.allium 约束。
+仓库在 workspace 内拆分为两层：`dendro-ir`（数据库 IR：SQL/SSA、ops/types、
+物理 catalog、执行/计划/协议/观测）与 `aef/`（`dendro-aef`，AEF 层：语义
+Entity/Aggregate/View/Binding/Policy/Type、搜索、API 投影、查询治理、异步
+导入/导出任务与 RewriteContext）；依赖方向单向 `AEF -> dendro-ir`。AEF 语义层
+关键设计：`aef/docs/DESIGN-semantic-layer.md`，Allium 规范位于 `aef/spec/`；
+文本声明是语义关系权威源，物理 catalog 继续由 `spec/metadata.allium` 约束。

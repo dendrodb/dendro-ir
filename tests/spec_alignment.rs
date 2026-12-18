@@ -114,9 +114,6 @@ fn spec_types_have_rust_counterparts() {
     for spec in [
         "spec/logical.allium",
         "spec/execution.allium",
-        "spec/semantic.allium",
-        "spec/api-projection.allium",
-        "spec/query-governance.allium",
     ] {
         let text = fs::read_to_string(spec).expect("read spec");
         for name in spec_types(&text) {

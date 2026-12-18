@@ -4,9 +4,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::channel::Dialect;
-use crate::crypto::sha256;
-use crate::meta::{MetaError, MetaResult};
+use dendro_ir::channel::Dialect;
+use dendro_ir::crypto::sha256;
+use dendro_ir::meta::{MetaError, MetaResult};
 use serde::{Deserialize, Serialize};
 
 /// Search execution lane chosen by a declared [`SearchIndexDef`].

@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::channel::Dialect;
-use crate::meta::{
+use dendro_ir::channel::Dialect;
+use dendro_ir::meta::{
     ConstraintProvenance, IndexMethod, MetaProvider, MetaResult, MetadataSnapshot, RelationMetadata,
     TableDef, TableName,
 };
@@ -76,10 +76,11 @@ fn method_name(method: &IndexMethod) -> String {
         IndexMethod::Spatial => "spatial".into(),
         IndexMethod::Bitmap => "bitmap".into(),
         IndexMethod::Other { raw } => raw.clone(),
+        _ => "unknown".into(),
     }
 }
 
-fn relation_display(relation: &crate::meta::RelationMeta) -> String {
+fn relation_display(relation: &dendro_ir::meta::RelationMeta) -> String {
     match &relation.name.schema {
         Some(schema) if !schema.is_empty() => format!("{schema}.{}", relation.name.name),
         _ => relation.name.name.clone(),

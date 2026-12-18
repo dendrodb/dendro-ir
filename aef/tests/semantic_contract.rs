@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use dendro_ir::channel::Dialect;
-use dendro_ir::semantic::*;
-use dendro_ir::semantic::AggregateDeletePolicy;
-use dendro_ir::semantic::RulePhase;
+use dendro_aef::semantic::*;
+use dendro_aef::semantic::AggregateDeletePolicy;
+use dendro_aef::semantic::RulePhase;
 
 fn field(id: &str, type_name: &str) -> SemanticFieldDef {
     SemanticFieldDef {

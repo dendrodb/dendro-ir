@@ -36,7 +36,7 @@ path = "src/bin/regen_caps.rs"
 serde_json = "1"
 
 [workspace]
-members = ["tools/tblgen"]
+members = ["tools/tblgen", "aef"]
 exclude = ["vendor/*"]
 resolver = "2"
 

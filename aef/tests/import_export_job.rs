@@ -1,7 +1,7 @@
 //! Async import/export job IR contract tests: spec validation, canonical hash,
 //! status state machine and serde round-trip.
 
-use dendro_ir::import_export_job::{
+use dendro_aef::import_export_job::{
     async_job_spec_hash, validate_async_job_spec, AsyncJobFailurePolicy, AsyncJobKind,
     AsyncJobProgress, AsyncJobReceipt, AsyncJobSpec, AsyncJobStatus, ImportFieldMapping,
     ImportFormat, ASYNC_JOB_SPEC_VERSION,

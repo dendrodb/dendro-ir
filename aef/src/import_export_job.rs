@@ -12,8 +12,8 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::crypto::sha256;
-use crate::meta::{MetaError, MetaResult};
+use dendro_ir::crypto::sha256;
+use dendro_ir::meta::{MetaError, MetaResult};
 
 /// Version stamped on serialized async job specs/checkpoints.
 pub const ASYNC_JOB_SPEC_VERSION: u32 = 1;

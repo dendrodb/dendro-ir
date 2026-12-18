@@ -44,5 +44,5 @@ these types; gateway/wire code never parses semantic queries or cursors.
 - `QueryGovernanceContract` bundles version `dendro.query-governance/v1`,
   limits, cursor payload, page metadata and fail-closed marker.
 
-Allium: `spec/query-governance.allium`.  Contract tests:
-`tests/query_governance.rs`.
+Allium: `aef/spec/query-governance.allium`.  Contract tests:
+`aef/tests/query_governance.rs`.

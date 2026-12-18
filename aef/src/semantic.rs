@@ -4,21 +4,21 @@
 //! This module is the **compiled semantic IR** shared by text-declaration
 //! loaders, providers and the SQL frontend.  Declaration text is the
 //! authoritative source; these Rust types are the resolved representation.
-//! Semantic objects are distinct from the physical catalog in [`crate::meta`]:
+//! Semantic objects are distinct from the physical catalog in [`dendro_ir::meta`]:
 //! an entity is not a `RelationMetadata`, and a binding is the only place that
 //! references physical relations.
 //!
-//! See `docs/DESIGN-semantic-layer.md` for the full contract.
+//! See `aef/docs/DESIGN-semantic-layer.md` for the full contract.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::channel::Dialect;
-use crate::feedback::StatsFreshness;
-use crate::meta::{MetaError, MetaResult, ObjectName, TableName};
-use crate::observe::{ObservabilityProvider, RelationObservation};
+use dendro_ir::channel::Dialect;
+use dendro_ir::feedback::StatsFreshness;
+use dendro_ir::meta::{MetaError, MetaResult, ObjectName, TableName};
+use dendro_ir::observe::{ObservabilityProvider, RelationObservation};
 pub use crate::semantic_index::{
     resolve_entity_index_hints_from_provider, resolve_entity_index_hints_in_scope_from_provider,
     resolve_index_hints, resolve_index_hints_from_provider, rewrite_safe_indexes,
@@ -1683,7 +1683,7 @@ pub fn resolve_rls_lane(
 /// forced and enforcing the named semantic policies on a concrete dialect.
 ///
 /// Attestation is supplied by the runtime/deployment along with
-/// [`crate::observe::RewriteContext`] (or an execution adapter).  It is never
+/// [`dendro_ir::observe::RewriteContext`] (or an execution adapter).  It is never
 /// inferred from policy declarations: policy ids must be named explicitly and
 /// non-empty, and an optional relation allow-list scopes the claim to exact
 /// physical relations (`schema.table` or `table`, case-insensitive).  An empty
@@ -3280,7 +3280,7 @@ impl ResolvedSemanticRelation {
         let threshold = if staleness_threshold.is_finite() && staleness_threshold >= 0.0 {
             staleness_threshold
         } else {
-            crate::observe::DEFAULT_STATS_STALENESS_THRESHOLD
+            dendro_ir::observe::DEFAULT_STATS_STALENESS_THRESHOLD
         };
         let observability_epoch = observability.epoch();
         match self.physical_observation(observability) {
@@ -5194,7 +5194,7 @@ pub fn decide_inner_join_swap(
 /// Extra semantic metadata provider.  Storage is not assumed to be the
 /// connected database: an in-memory compiled snapshot, a sidecar database or
 /// a remote catalog can all implement this trait.  Parsing/lowering consults
-/// it only after the physical [`crate::meta::MetaProvider`] lookup misses.
+/// it only after the physical [`dendro_ir::meta::MetaProvider`] lookup misses.
 pub trait SemanticProvider: Send + Sync {
     /// Semantic catalog epoch (changes invalidate caches).
     fn epoch(&self) -> u64 {

@@ -17,21 +17,10 @@
 - `metadata.allium`：统一 catalog 元数据契约（`MetadataSnapshot`/关系/列/约束/索引/
   触发器/统计 + 方言扩展），按 PG/MySQL 源码字段对齐；方言专有特性必须带
   `pg.*` / `mysql.*` / `sqlite.*` / `duckdb.*` namespace 前缀；
-- `observability.allium`：运行时观测契约（`ObservabilityProvider`/
+- `observability.allium`：数据库 IR 运行时观测契约（`ObservabilityProvider`/
   `ObservabilityCapabilities`/`RelationObservation`/`IndexObservation`/
-  `QueryObservation`/`ExecutionProfile`/`FeedbackObservation`/`StatsFreshness`/
-  `RewriteContext`），方言观测特性与设置同样带 namespace 前缀；
-- `query-governance.allium`：keyset/cursor 分页与查询安全治理契约
-  （`KeysetCursorPayload`/`KeysetCursorBinding`/`KeysetOrderKey`、`QueryLimits`/
-  `QueryGovernor`/`QueryCancelToken`/`QueryStreamPage`/`QueryGovernanceError`）；
-- `api-projection.allium`：中立 API/OpenAPI 与声明式 UI 元数据投影契约
-  （`ApiProjection`/`ApiResourceProjection`/`ApiFieldProjection`/`ApiValueSchema`/
-  `UiMetadataProjection`/`UiFieldProjection`/`UiSectionProjection` 等），只含语义
-  元数据，不含物理 relation/column、raw SQL 或 gateway 逻辑；
-- `semantic.allium`：语义层编译契约（`EntityDef`/`AggregateDef`/`ViewDef`/
-  `ExtensionDef`/`BindingDef`/`PolicyDef`/`TypeDef`/`SemanticCatalogSnapshot`/
-  `ResolvedSemanticRelation`、`RecordVersioning = latest|pinned|inherit`），文本
-  声明是权威源，语义对象独立于物理 `MetadataSnapshot`。
+  `QueryObservation`/`ExecutionProfile`/`FeedbackObservation`/`StatsFreshness`），
+  方言观测特性与设置同样带 namespace 前缀；AEF 扩展上下文见 `aef/spec/`。
 
 来源文档：
 
@@ -52,23 +41,18 @@ allium check spec/wire.allium
 allium check spec/sql-frontend.allium
 allium check spec/metadata.allium
 allium check spec/observability.allium
-allium check spec/semantic.allium
-allium check spec/api-projection.allium
-allium check spec/query-governance.allium
 allium analyse spec/logical.allium
 allium analyse spec/execution.allium
 allium analyse spec/wire.allium
 allium analyse spec/sql-frontend.allium
 allium analyse spec/metadata.allium
 allium analyse spec/observability.allium
-allium analyse spec/semantic.allium
-allium analyse spec/api-projection.allium
-allium analyse spec/query-governance.allium
 ```
 
-`tests/spec.rs` 断言所有 spec 文件零 error/warning、零 analyse findings；
+`tests/spec.rs` 断言所有数据库 IR spec 文件零 error/warning、零 analyse findings；
 `tests/spec_alignment.rs` 断言 spec 实体都有同名 Rust 类型、每个 `ExecOp`
-变体都出现在 execution spec 中。
+变体都出现在 execution spec 中。AEF 契约位于 `aef/spec/`，由 `aef/tests/spec.rs`
+与 `aef/tests/spec_alignment.rs` 校验。
 
 ## 对齐结论（2026-12-03）
 

@@ -143,12 +143,6 @@ entity LockObservation {
     waiter: String?
 }
 
-entity RewriteContext {
-    catalog_epoch: Integer
-    observability_epoch: Integer?
-    stats_staleness_threshold: String
-}
-
 -- Dialect-owned runtime features / settings, always namespace-prefixed.
 entity ObservabilityFeature {
     namespace: Dialect
@@ -170,7 +164,6 @@ entity ObservabilityContract {
     profiles: List<ExecutionProfile>
     feedback: List<FeedbackObservation>
     freshness: List<StatsFreshness>
-    contexts: List<RewriteContext>
     sessions: List<SessionObservation>
     locks: List<LockObservation>
     features: List<ObservabilityFeature>
@@ -253,11 +246,6 @@ rule DuckdbSettingsUseDuckdbPrefix {
     when: setting: ObservabilitySetting.created
     requires: setting.namespace = duckdb
     ensures: setting.qualified_key.starts_with("duckdb.") and setting.qualified_key != "duckdb."
-}
-
-invariant RewriteContextEpochsAreNonNegative {
-    for ctx in ObservabilityContract.contexts:
-        ctx.catalog_epoch >= 0
 }
 
 invariant RelationObservationCountsAreNonNegative {

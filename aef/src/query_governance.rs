@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::crypto::{base64_decode, base64_encode, sha256};
+use dendro_ir::crypto::{base64_decode, base64_encode, sha256};
 
 pub const KEYSET_CURSOR_VERSION: &str = "dendro.keyset-cursor/v1";
 pub const QUERY_GOVERNANCE_VERSION: &str = "dendro.query-governance/v1";

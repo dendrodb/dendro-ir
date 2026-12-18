@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use dendro_ir::api_projection::{
+use dendro_aef::api_projection::{
     ApiDictionaryProjection, ApiFieldAccessProjection, ApiFieldGroupProjection, ApiFieldProjection,
     ApiMaskPolicyProjection, ApiPolicyProjection, ApiProjection, ApiProjectionOptions,
     ApiQueryCapabilities, ApiResourceKind, ApiResourceProjection, ApiSchemaKind,
@@ -10,8 +10,8 @@ use dendro_ir::api_projection::{
     UiControlKind, UiMetadataProjection, UI_METADATA_VERSION, API_PROJECTION_VERSION,
     OPENAPI_VERSION,
 };
-use dendro_ir::search::SearchLane;
-use dendro_ir::semantic::{FieldMaskDef, RecordVersioning};
+use dendro_aef::search::SearchLane;
+use dendro_aef::semantic::{FieldMaskDef, RecordVersioning};
 
 #[test]
 fn projection_options_defaults_and_builders() {
@@ -83,7 +83,7 @@ fn projection_contract_roundtrips_and_serializes_enums() {
             resource: "entity:sales.order".to_string(),
             fields: vec!["entity:sales.order#note".to_string()],
             actions: vec!["read".to_string()],
-            effect: dendro_ir::semantic::PolicyEffect::Allow,
+            effect: dendro_aef::semantic::PolicyEffect::Allow,
             roles: vec!["clerk".to_string()],
             condition: None,
             mask: Some(FieldMaskDef::Redact {
@@ -109,7 +109,7 @@ fn projection_contract_roundtrips_and_serializes_enums() {
         types: vec![ApiTypeProjection {
             id: "common.Money".to_string(),
             schema_name: "Type_common_Money".to_string(),
-            form: dendro_ir::semantic::SemanticTypeForm::Struct,
+            form: dendro_aef::semantic::SemanticTypeForm::Struct,
             fields: Vec::new(),
             variants: Vec::new(),
         }],

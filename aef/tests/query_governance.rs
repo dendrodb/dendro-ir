@@ -1,6 +1,6 @@
 //! Keyset cursor and query safety-governance contract tests.
 
-use dendro_ir::query_governance::{
+use dendro_aef::query_governance::{
     decode_keyset_cursor, encode_keyset_cursor, query_filter_fingerprint, validate_number_literal,
     KeysetCursorBinding, KeysetCursorPayload, KeysetCursorValue, KeysetOrderKey, QueryCancelToken,
     QueryGovernanceError, QueryGovernor, QueryLimitKind, QueryLimits, QueryStreamPage,

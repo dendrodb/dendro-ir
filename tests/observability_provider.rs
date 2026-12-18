@@ -2,12 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use dendro_ir::channel::Dialect;
 use dendro_ir::feedback::FeedbackKey;
-use dendro_ir::meta::{InMemoryMetadataCatalog, ObjectName};
+use dendro_ir::meta::ObjectName;
 use dendro_ir::observe::{
     ExecutionProfile, IndexObservation, InMemoryObservability, ObservabilityCapabilities,
-    ObservabilityProvider, OperatorStats, QueryObservation, RelationObservation, RewriteContext,
+    ObservabilityProvider, OperatorStats, QueryObservation, RelationObservation,
 };
 
 struct EmptyObservability;
@@ -123,14 +122,6 @@ fn in_memory_provider_exposes_runtime_observations_to_rewrite() {
         Some(4)
     );
     assert!(provider.stats_stale(&relation, 200, 0.1));
-
-    let meta = InMemoryMetadataCatalog::new(Dialect::Pg);
-    let ctx = RewriteContext::with_observability(&meta, &obs);
-    assert!(ctx.capabilities().execution_profiles);
-    assert!(ctx.stats_stale(&relation, 200, 0.1));
-    let plain = RewriteContext::new(&meta);
-    assert_eq!(plain.capabilities(), ObservabilityCapabilities::default());
-    assert!(!plain.stats_stale(&relation, 200, 0.1));
 
     let settings: BTreeMap<String, String> = provider.settings();
     assert_eq!(settings.len(), 1);
