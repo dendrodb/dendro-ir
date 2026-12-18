@@ -592,6 +592,16 @@ impl BindingScope {
     }
 }
 
+/// Immutable snapshot pin captured when a transaction/session begins.
+/// Queries, writes and pinned-record policy overlays inside the transaction
+/// resolve against this snapshot regardless of later active-snapshot switches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransactionSnapshotPin {
+    pub snapshot_id: String,
+    pub content_hash: String,
+    pub epoch: u64,
+}
+
 /// Runtime resolution scope used to choose scoped bindings and providers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SemanticScopeContext {

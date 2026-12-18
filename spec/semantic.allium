@@ -173,6 +173,17 @@ entity BindingScope {
     tenant: String?
 }
 
+entity TransactionSnapshotPin {
+    snapshot_id: String
+    content_hash: String
+    epoch: Integer
+}
+
+rule TransactionSnapshotPinIsComplete {
+    when: pin: TransactionSnapshotPin.created
+    ensures: pin.snapshot_id != "" and pin.content_hash != "" and pin.epoch >= 0
+}
+
 entity SemanticScopeContext {
     dialect: String
     deployment: String?
