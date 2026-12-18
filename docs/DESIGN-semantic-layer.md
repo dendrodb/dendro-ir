@@ -431,6 +431,20 @@ pub enum RecordVersioning {
   current_policies_only: true }` 与 `resolve_relation_with_policy_snapshot` 强制附加
   当前 active 快照策略；历史快照缺失必须 fail-closed。
 
+- **写入契约**：`AggregateMutationKind { upsert, delete }`、
+  `AggregateWriteRequest { aggregate_id, root_record_key, expected_revision?,
+  idempotency_key?, kind, root, members }`、`AggregateWriteReceipt { aggregate_id,
+  root_record_key, kind, snapshot_id, revision, previous_revision?, replayed,
+  idempotency_key?, outbox_event_ids, request_digest }` 与 `OutboxEvent { id,
+  aggregate_id, root_record_key, event_type, revision, snapshot_id, payload }`
+  构成 aggregate 级原子写入/乐观并发/幂等/outbox 的 IR 契约：写入在单原子提交点
+  前校验 owned member 边界、join 一致性、字段/行策略与必填约束；`expected_revision`
+  与当前 revision 严格相等才允许更新/删除，新建默认 revision 1；相同 idempotency
+  key+请求 digest 重放返回原 receipt 且不重复产生业务效果/事件，不同 digest
+  fail-closed；成功写入与 outbox event 同事务提交，失败不留部分状态。
+  `RecordVersionCarrier` 的持久化由运行时注入的旁路实现提供（如文件 sidecar
+  适配器），不改变 Entity/业务表结构。
+
 ### 5.2.1 BO View draft 与聚合实例事务边界
 
 - `DraftStatus` 生命周期：`Open → Validated → Committed` 或 `Open/Validated → Discarded`；
