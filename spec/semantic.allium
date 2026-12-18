@@ -565,6 +565,29 @@ entity DraftPolicyDecision {
     reasons: List<String>
 }
 
+value DraftStoreRecoveryPolicy {
+    kind: fail_on_snapshot_mismatch | discard_incompatible_drafts
+}
+
+entity DraftStoreStatus {
+    snapshot_id: String
+    store_revision: Integer
+    active_draft_count: Integer
+    terminal_draft_count: Integer
+    committed_aggregate_count: Integer
+}
+
+entity DraftStoreRecoveryReport {
+    snapshot_id: String
+    store_revision: Integer
+    active_draft_count: Integer
+    terminal_draft_count: Integer
+    committed_aggregate_count: Integer
+    removed_temp_files: Integer
+    stale_lock_recovered: Boolean
+    incompatible_drafts_discarded: Integer
+}
+
 entity DraftTransactionBoundary {
     draft_id: String
     aggregate_id: String
@@ -745,6 +768,22 @@ rule DmlDecisionHasTargetAndKind {
 rule DmlDenialCarriesReasonOrFields {
     when: decision: DmlPolicyDecision.created
     ensures: decision.allowed = true or decision.denied_fields.count >= 0
+}
+
+rule DraftStoreStatusCountsAreConsistent {
+    when: status: DraftStoreStatus.created
+    ensures: status.snapshot_id != "" and status.store_revision >= 0 and
+        status.active_draft_count >= 0 and status.terminal_draft_count >= 0 and
+        status.committed_aggregate_count >= 0
+}
+
+rule DraftStoreRecoveryReportIsExplicit {
+    when: report: DraftStoreRecoveryReport.created
+    ensures: report.snapshot_id != "" and report.store_revision >= 0 and
+        report.active_draft_count >= 0 and report.terminal_draft_count >= 0 and
+        report.committed_aggregate_count >= 0 and report.removed_temp_files >= 0 and
+        (report.stale_lock_recovered = true or report.stale_lock_recovered = false) and
+        report.incompatible_drafts_discarded >= 0
 }
 
 rule DraftBoundaryHasAggregateRootAndSnapshot {
