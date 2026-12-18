@@ -506,6 +506,18 @@ pub struct ResolvedFieldGroup {
     pub id: String,
     #[serde(default)]
     pub fields: Vec<String>,
+    /// Binding that maps this field group, when one is declared.
+    #[serde(default)]
+    pub binding_id: Option<String>,
+    /// Shared physical column for a group-level extmap/JSON mapping.
+    #[serde(default)]
+    pub column: Option<String>,
+    /// Group-level base JSON path.
+    #[serde(default)]
+    pub json_path: Option<String>,
+    /// Shared joined relation id for extension-table column mappings.
+    #[serde(default)]
+    pub join: Option<String>,
 }
 
 /// Extension: additive layer targeting an extensible entity, view or aggregate.
@@ -1028,6 +1040,76 @@ fn parse_json_path_quoted(
     )))
 }
 
+fn json_path_key_is_simple(key: &str) -> bool {
+    key.chars()
+        .next()
+        .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+        && key
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+/// Render structured JSON path segments into the canonical grammar accepted by
+/// [`parse_json_path`].
+pub fn render_json_path(segments: &[JsonPathSegment]) -> MetaResult<String> {
+    if segments.is_empty() {
+        return Err(MetaError::new("JSON path must contain at least one segment"));
+    }
+    if segments.len() > 32 {
+        return Err(MetaError::new("JSON path exceeds 32 segments"));
+    }
+    let mut out = String::new();
+    for segment in segments {
+        match segment {
+            JsonPathSegment::Key { key } => {
+                if json_path_key_is_simple(key) {
+                    if !out.is_empty() {
+                        out.push('.');
+                    }
+                    out.push_str(key);
+                } else {
+                    let quoted = serde_json::to_string(key)
+                        .map_err(|error| MetaError::new(format!("JSON path key: {error}")))?;
+                    out.push('[');
+                    out.push_str(&quoted);
+                    out.push(']');
+                }
+            }
+            JsonPathSegment::Index { index } => {
+                out.push('[');
+                out.push_str(&index.to_string());
+                out.push(']');
+            }
+        }
+    }
+    parse_json_path(&out)?;
+    Ok(out)
+}
+
+/// Combine an optional group base JSON path with a relative member JSON path
+/// and return the canonical full path.  Relative paths must not carry their
+/// own root marker (`$`) so the combination direction is unambiguous.
+pub fn combine_json_paths(base: Option<&str>, relative: &str) -> MetaResult<String> {
+    let relative = relative.trim();
+    if relative.is_empty() {
+        return Err(MetaError::new("relative JSON path must be non-empty"));
+    }
+    if relative.starts_with('$') {
+        return Err(MetaError::new(
+            "relative JSON path must not start with `$`",
+        ));
+    }
+    let mut segments = match base.map(str::trim).filter(|base| !base.is_empty()) {
+        Some(base) => parse_json_path(base)?,
+        None => Vec::new(),
+    };
+    segments.extend(parse_json_path(relative)?);
+    if segments.len() > 32 {
+        return Err(MetaError::new("combined JSON path exceeds 32 segments"));
+    }
+    render_json_path(&segments)
+}
+
 impl BindingFieldDef {
     pub fn physical_column(&self) -> Option<&str> {
         self.column.as_deref()
@@ -1141,6 +1223,49 @@ pub struct BindingWriteRequest {
     pub values: BTreeMap<String, serde_json::Value>,
 }
 
+/// One group-member mapping inside a group-level Binding mapping.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BindingFieldGroupMemberDef {
+    /// Direct physical column for a joined extension-table column mapping.
+    #[serde(default)]
+    pub column: Option<String>,
+    /// Relative JSON path under the group's shared column/base path.
+    #[serde(default)]
+    pub json_path: Option<String>,
+}
+
+/// Group-level Binding mapping shared by one extension field group.
+///
+/// Two physical modes are supported:
+/// - shared column mode (`column` present): all members extract relative JSON
+///   paths from one physical column (for example an `extmap` JSON column),
+///   optionally on a joined relation;
+/// - extension-table column mode (`column` absent, `join` required): each
+///   member maps to a direct physical column on the joined relation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BindingFieldGroupDef {
+    pub extension_id: String,
+    pub group_id: String,
+    #[serde(default)]
+    pub column: Option<String>,
+    #[serde(default)]
+    pub json_path: Option<String>,
+    #[serde(default)]
+    pub join: Option<String>,
+    #[serde(default)]
+    pub fields: BTreeMap<String, BindingFieldGroupMemberDef>,
+}
+
+impl BindingFieldGroupDef {
+    pub fn shared_column(&self) -> bool {
+        self.column.is_some()
+    }
+
+    pub fn table_columns(&self) -> bool {
+        self.column.is_none() && self.join.is_some()
+    }
+}
+
 /// Physical implementation binding for an entity (only place physical
 /// relations are referenced from the semantic layer).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1156,6 +1281,10 @@ pub struct BindingDef {
     pub joins: BTreeMap<String, BindingJoinDef>,
     #[serde(default)]
     pub fields: BTreeMap<String, BindingFieldDef>,
+    /// Group-level mappings expanded into `fields` during compilation while
+    /// retaining group declaration/provenance metadata.
+    #[serde(default)]
+    pub field_groups: Vec<BindingFieldGroupDef>,
     #[serde(default)]
     pub write: Option<BindingWritePlan>,
     #[serde(default)]
@@ -1167,6 +1296,19 @@ pub struct BindingDef {
 impl BindingDef {
     pub fn binding_ref(&self) -> String {
         format!("binding:{}", self.id)
+    }
+
+    /// Find the group mapping that produced a field mapping, if any.
+    pub fn field_group_for_field(
+        &self,
+        field_id: &str,
+    ) -> Option<(&BindingFieldGroupDef, &BindingFieldGroupMemberDef)> {
+        self.field_groups.iter().find_map(|group| {
+            group
+                .fields
+                .get(field_id)
+                .map(|member| (group, member))
+        })
     }
 
     pub fn relation_table_name(&self) -> TableName {
@@ -2759,6 +2901,12 @@ pub struct ResolvedSemanticColumn {
     pub sensitive: bool,
     #[serde(default)]
     pub extension_id: Option<String>,
+    /// Field-group id when this mapping came from a group-level Binding map.
+    #[serde(default)]
+    pub field_group_id: Option<String>,
+    /// Extension owning the field group (provenance pair with `field_group_id`).
+    #[serde(default)]
+    pub field_group_extension_id: Option<String>,
     /// True when the owning extension/field is declared deprecated.
     #[serde(default)]
     pub deprecated: bool,
@@ -3594,17 +3742,30 @@ impl SemanticCatalogSnapshot {
         Ok(out)
     }
 
-    fn resolved_field_groups_for_target(&self, target: &str) -> Vec<ResolvedFieldGroup> {
+    fn resolved_field_groups_for_target(
+        &self,
+        target: &str,
+        binding: Option<&BindingDef>,
+    ) -> Vec<ResolvedFieldGroup> {
         let mut groups = Vec::new();
         for extension in self.extensions.values() {
             if extension.target != target || extension.is_tombstoned() {
                 continue;
             }
             for group in &extension.field_groups {
+                let mapped = binding.and_then(|binding| {
+                    binding.field_groups.iter().find(|mapping| {
+                        mapping.extension_id == extension.id && mapping.group_id == group.id
+                    })
+                });
                 groups.push(ResolvedFieldGroup {
                     extension_id: extension.id.clone(),
                     id: group.id.clone(),
                     fields: group.fields.clone(),
+                    binding_id: mapped.map(|_| binding.map(|b| b.id.clone())).flatten(),
+                    column: mapped.and_then(|mapping| mapping.column.clone()),
+                    json_path: mapped.and_then(|mapping| mapping.json_path.clone()),
+                    join: mapped.and_then(|mapping| mapping.join.clone()),
                 });
             }
         }
@@ -3637,6 +3798,10 @@ impl SemanticCatalogSnapshot {
                     .find(|(name, _)| field.names().any(|n| n.eq_ignore_ascii_case(name)))
                     .map(|(_, value)| value)
             });
+            let group_provenance = binding.field_group_for_field(&field.id);
+            let field_group_id = group_provenance.map(|(group, _)| group.group_id.clone());
+            let field_group_extension_id =
+                group_provenance.map(|(group, _)| group.extension_id.clone());
             let physical_column = binding_field.and_then(|bf| bf.physical_column()).map(str::to_string);
             let json_path = binding_field.and_then(|bf| bf.json_path.clone());
             let expr = if field.derived.is_some() {
@@ -3758,6 +3923,8 @@ impl SemanticCatalogSnapshot {
                     .and_then(|extension_id| self.extensions.get(extension_id))
                     .is_some_and(|extension| extension.is_field_deprecated(&field.id)),
                 extension_id: field.extension_id.clone(),
+                field_group_id,
+                field_group_extension_id,
             });
         }
         let mut resources = BTreeSet::new();
@@ -3777,7 +3944,10 @@ impl SemanticCatalogSnapshot {
             physical_relation: binding.relation_table_name(),
             columns,
             collections: Vec::new(),
-            field_groups: self.resolved_field_groups_for_target(&entity.entity_ref()),
+            field_groups: self.resolved_field_groups_for_target(
+                &entity.entity_ref(),
+                Some(binding),
+            ),
             binding_scope: Some(binding.scope.clone()),
             policies,
             versioning: entity.versioning,
@@ -4352,7 +4522,9 @@ impl SemanticCatalogSnapshot {
             // `<collection>.<field>` selections can expand joined columns.
             resolved.collections = self.resolve_view_collections(view, target_entity, scope)?;
             let mut view_groups = resolved.field_groups.clone();
-            view_groups.extend(self.resolved_field_groups_for_target(&view.view_ref()));
+            view_groups.extend(
+                self.resolved_field_groups_for_target(&view.view_ref(), None),
+            );
             resolved.field_groups = view_groups;
             let collection_names: Vec<String> = resolved
                 .collections
@@ -4501,6 +4673,8 @@ impl SemanticCatalogSnapshot {
                                     extension.is_field_deprecated(&member_column.field_id)
                                 }),
                             extension_id: member_column.extension_id.clone(),
+                            field_group_id: None,
+                            field_group_extension_id: None,
                         };
                         register_view_column(&view.id, &mut resolved, &mut used_names, column)?;
                     }
@@ -4543,6 +4717,8 @@ impl SemanticCatalogSnapshot {
                                 extension.is_field_deprecated(&member_column.field_id)
                             }),
                         extension_id: member_column.extension_id.clone(),
+                        field_group_id: None,
+                        field_group_extension_id: None,
                     };
                     register_view_column(&view.id, &mut resolved, &mut used_names, column)?;
                 }
@@ -4577,6 +4753,8 @@ impl SemanticCatalogSnapshot {
                         .and_then(|id| self.extensions.get(id))
                         .is_some_and(|extension| extension.is_field_deprecated(&field.id)),
                     extension_id: field.extension_id.clone(),
+                    field_group_id: None,
+                    field_group_extension_id: None,
                 };
                 register_view_column(&view.id, &mut resolved, &mut used_names, column)?;
             }
@@ -4613,6 +4791,8 @@ impl SemanticCatalogSnapshot {
                             .and_then(|id| self.extensions.get(id))
                             .is_some_and(|extension| extension.is_field_deprecated(&field.id)),
                         extension_id: field.extension_id.clone(),
+                        field_group_id: None,
+                        field_group_extension_id: None,
                     };
                     register_view_column(&view.id, &mut resolved, &mut used_names, column)?;
                 }

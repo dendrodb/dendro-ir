@@ -644,7 +644,15 @@ fields:
 - 字段组：`fieldGroups: [{ id, fields[] }]` 是扩展字段的逻辑分组（非物理对象），
   组 id 唯一、成员非空且只引用活动/已弃用字段，每个字段最多属于一个组；解析结果通过
   `ResolvedSemanticRelation.field_groups: Vec<ResolvedFieldGroup { extension_id, id,
-  fields }>` 暴露给 provider/lowering。
+  fields, binding_id?, column?, json_path?, join? }>` 暴露给 provider/lowering。
+  组级物理映射位于 Binding `fieldGroups`（`BindingFieldGroupDef { extension_id,
+  group_id, column?, json_path?, join?, fields }`）：共享物理列/JSON path 模式（组
+  `column` + 可选基路径 `json_path`，成员相对 JSON path 经 IR `combine_json_paths`
+  规范化为完整路径），或扩展表列模式（无组 `column`、要求 `join`，成员各自映射
+  joined relation 直接物理列）。编译期将成员展开为与 per-field 等价的
+  `BindingFieldDef` 并保留 `ResolvedSemanticColumn.field_group_id/
+  field_group_extension_id` provenance；字段同时被 per-field 与组映射、组重复映射、
+  未知扩展/组/成员、漏成员、模式混用或非法 JSON path 均 fail-closed。
 
 ### 7.3 扩展字段属性规范
 
@@ -701,7 +709,21 @@ joins:
 fields:
   id: id
   order_no: order_number
-  eco_level: { join: esg, column: eco_level }
+  # 组级映射成员由 fieldGroups 展开，不得在 fields 中重复映射
+fieldGroups:
+  - extension: acme.esg             # Extension ID
+    group: extmap                   # Extension 声明的 fieldGroup ID
+    column: extmap                  # 共享物理列（extmap JSON）
+    jsonPath: esg                   # 可选组级基路径
+    fields:
+      eco_level: eco                # 相对路径 => esg.eco
+      carbon_score: { jsonPath: metrics.carbon }  # => esg.metrics.carbon
+  - extension: acme.esg
+    group: esg_table
+    join: esg                       # 扩展表列模式：无 column，要求 join
+    fields:
+      esg_order_id: order_id
+      esg_note: { column: note }
 write:
   # 可选；缺失时 binding 映射的可写字段激活失败（字段默认 writable=false）
   # 单步简写或完整 steps 计划；多表写按 steps 顺序执行
@@ -1045,7 +1067,9 @@ provider 或后续 binding 规范实现，但必须满足：
    同一 scope 内同一目标只能解析出恰好一个有效 binding，缺失/歧义 fail-closed；
 3. **输出契约**：projection 输出的字段集合/类型必须覆盖目标字段（base 或扩展）；
    不能输出未声明字段作为目标字段；
-v1 已实现字段级 `fields`（物理列或结构化 `expr`）与可选多步 `write` 计划
+v1 已实现字段级 `fields`（物理列或结构化 `expr`）、组级 `fieldGroups`（共享
+物理列+相对 JSON path 或 joined extension-table 直接列，编译展开为等价字段映射并
+保留 group/extension provenance）与可选多步 `write` 计划
 （insert/update/delete/upsert/merge、base/join relation、keys/conflict_keys/
 assignments）；任何版本都必须是 IR 计划，不允许 raw SQL 字符串；方言专有属性必须
 namespaced 且经能力表检查；

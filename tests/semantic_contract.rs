@@ -128,6 +128,7 @@ id: "sales.order".into(),
                     },
                 ),
             ]),
+            field_groups: Vec::new(),
             write: None,
             annotations: BTreeMap::new(),
             provenance: Vec::new(),
@@ -361,6 +362,7 @@ id: "sales.order_line".into(),
                 )
             })
             .collect(),
+        field_groups: Vec::new(),
         write: None,
         annotations: BTreeMap::new(),
         provenance: Vec::new(),
@@ -414,6 +416,72 @@ fn view_collection_count_resolves_member_binding_and_join() {
         .resolve_relation("sales_order_form", Dialect::Pg)
         .expect_err("missing member binding fails closed");
     assert!(err.message.contains("has no binding for dialect pg"), "{err}");
+}
+
+#[test]
+fn binding_field_group_mapping_preserves_provenance_and_combines_paths() {
+    assert_eq!(
+        combine_json_paths(Some("esg"), "metrics.carbon").unwrap(),
+        "esg.metrics.carbon"
+    );
+    assert_eq!(
+        combine_json_paths(None, "eco[\"display.name\"]").unwrap(),
+        "eco[\"display.name\"]"
+    );
+    assert!(combine_json_paths(Some("esg"), "$absolute").is_err());
+    assert!(combine_json_paths(Some("esg"), "").is_err());
+
+    let mut snapshot = snapshot();
+    snapshot
+        .extensions
+        .get_mut("acme.esg")
+        .expect("extension")
+        .field_groups = vec![ExtensionFieldGroup {
+        id: "extmap".into(),
+        fields: vec!["eco_level".into()],
+    }];
+    let binding = snapshot
+        .bindings
+        .get_mut("prod.pg.sales_order")
+        .expect("binding");
+    binding.fields.get_mut("eco_level").expect("eco").column = Some("extmap".into());
+    binding.fields.get_mut("eco_level").expect("eco").json_path =
+        Some("esg.eco".into());
+    binding.field_groups = vec![BindingFieldGroupDef {
+        extension_id: "acme.esg".into(),
+        group_id: "extmap".into(),
+        column: Some("extmap".into()),
+        json_path: Some("esg".into()),
+        join: None,
+        fields: BTreeMap::from([(
+            "eco_level".into(),
+            BindingFieldGroupMemberDef {
+                column: None,
+                json_path: Some("eco".into()),
+            },
+        )]),
+    }];
+    let resolved = snapshot
+        .resolve_relation("sales_order", Dialect::Pg)
+        .expect("resolve")
+        .expect("entity resolves");
+    let eco = resolved.column("eco_level").expect("eco column");
+    assert_eq!(eco.physical_column.as_deref(), Some("extmap"));
+    assert_eq!(eco.json_path.as_deref(), Some("esg.eco"));
+    assert_eq!(eco.field_group_id.as_deref(), Some("extmap"));
+    assert_eq!(eco.field_group_extension_id.as_deref(), Some("acme.esg"));
+    let group = resolved
+        .field_groups
+        .iter()
+        .find(|group| group.extension_id == "acme.esg" && group.id == "extmap")
+        .expect("resolved field group");
+    assert_eq!(group.binding_id.as_deref(), Some("prod.pg.sales_order"));
+    assert_eq!(group.column.as_deref(), Some("extmap"));
+    assert_eq!(group.json_path.as_deref(), Some("esg"));
+    let serialized = serde_json::to_value(&resolved).expect("serialize");
+    let round_trip: ResolvedSemanticRelation =
+        serde_json::from_value(serialized).expect("round trip");
+    assert_eq!(round_trip.column("eco_level").unwrap().field_group_id.as_deref(), Some("extmap"));
 }
 
 #[test]
@@ -960,6 +1028,7 @@ fn package_contract_and_extension_table_binding_resolution() {
                     },
                 ),
             ]),
+            field_groups: Vec::new(),
             write: None,
             annotations: BTreeMap::new(),
             provenance: Vec::new(),
@@ -1510,6 +1579,7 @@ id: "invoice".into(),
                     },
                 ),
             ]),
+            field_groups: Vec::new(),
             write: None,
             annotations: BTreeMap::new(),
             provenance: Vec::new(),
@@ -1800,6 +1870,7 @@ id: id.into(),
                 )
             })
             .collect(),
+        field_groups: Vec::new(),
         write: None,
         annotations: BTreeMap::new(),
         provenance: Vec::new(),

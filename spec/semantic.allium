@@ -194,6 +194,10 @@ entity ResolvedFieldGroup {
     extension_id: String
     id: String
     fields: List<String>
+    binding_id: String?
+    column: String?
+    json_path: String?
+    join: String?
 }
 
 entity ExtensionDef {
@@ -280,6 +284,20 @@ entity BindingWriteRequest {
     values: List<String>
 }
 
+entity BindingFieldGroupMemberDef {
+    column: String?
+    json_path: String?
+}
+
+entity BindingFieldGroupDef {
+    extension_id: String
+    group_id: String
+    column: String?
+    json_path: String?
+    join: String?
+    fields: List<BindingFieldGroupMemberDef>
+}
+
 entity BindingDef {
     id: String
     target: String
@@ -287,6 +305,7 @@ entity BindingDef {
     relation: String
     joins: List<BindingJoinDef>
     fields: List<BindingFieldDef>
+    field_groups: List<BindingFieldGroupDef>
     write: BindingWritePlan?
     annotations: List<String>
     provenance: List<String>
@@ -479,6 +498,8 @@ entity ResolvedSemanticColumn {
     writable: Boolean
     sensitive: Boolean
     extension_id: String?
+    field_group_id: String?
+    field_group_extension_id: String?
 }
 
 entity ResolvedSemanticCollectionColumn {
@@ -1131,6 +1152,44 @@ rule BindingJoinHasPhysicalRelationAndOn {
     when: join: BindingJoinDef.created
     ensures: join.id != "" and join.relation != "" and join.on.count >= 1 and
         (join.parent = null or join.parent != join.id)
+}
+
+rule BindingFieldGroupMappingIsStructured {
+    when: group: BindingFieldGroupDef.created
+    ensures: group.extension_id != "" and group.group_id != "" and
+        group.fields.count >= 1 and
+        (group.column != null implies group.column != "") and
+        (group.json_path != null implies group.column != null) and
+        (group.join != null implies group.join != "") and
+        (group.column = null implies group.join != null)
+}
+
+rule BindingFieldGroupMemberIsStructured {
+    when: member: BindingFieldGroupMemberDef.created
+    ensures: (member.column != null implies member.column != "") and
+        (member.json_path != null implies member.json_path != "") and
+        (member.column != null or member.json_path != null)
+}
+
+rule ResolvedFieldGroupCarriesBindingMapping {
+    when: group: ResolvedFieldGroup.created
+    ensures: group.extension_id != "" and group.id != "" and
+        group.fields.count >= 0 and
+        (group.binding_id != null implies
+            (group.column != null or group.join != null)) and
+        (group.json_path != null implies group.column != null) and
+        (group.join != null implies group.join != "") and
+        (group.column != null implies group.column != "")
+}
+
+rule ResolvedColumnFieldGroupProvenanceIsPaired {
+    when: column: ResolvedSemanticColumn.created
+    ensures: (column.field_group_id != null implies
+            column.field_group_extension_id != null) and
+        (column.field_group_extension_id != null implies
+            column.field_group_id != null) and
+        (column.field_group_id != null implies
+            column.extension_id != null)
 }
 
 rule ResolvedCollectionHopCarriesJoinColumns {
