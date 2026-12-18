@@ -459,6 +459,46 @@ entity SearchProviderCapabilities {
     supports_limit_offset: Boolean
 }
 
+entity SearchSyncDocument {
+    record_key: String
+    fields: List<String>
+    tenant: String?
+    deployment: String?
+}
+
+entity SearchSyncBatch {
+    index_id: String
+    batch_id: String
+    documents: List<SearchSyncDocument>
+    deleted_keys: List<String>
+}
+
+entity SearchSyncReceipt {
+    index_id: String
+    provider: String
+    batch_id: String
+    plan_hash: String
+    indexed: Integer
+    deleted: Integer
+    dry_run: Boolean
+    replayed: Boolean
+}
+
+entity SearchIndexEnsureReceipt {
+    index_id: String
+    provider: String
+    created: Boolean
+    existing: Boolean
+}
+
+entity SearchIndexHealth {
+    index_id: String
+    provider: String
+    reachable: Boolean
+    status: String
+    document_count: Integer?
+}
+
 entity FieldMaskDef {
     kind: String
     replacement: String?
@@ -1631,6 +1671,43 @@ rule SearchCapabilityDeclaresSupportedLanes {
     ensures: capability.dialect != "" and
         (capability.native_fulltext = true or capability.native_fulltext = false) and
         (capability.external_provider = true or capability.external_provider = false)
+}
+
+rule SearchSyncBatchIsExplicitAndIdempotent {
+    when: batch: SearchSyncBatch.created
+    ensures: batch.index_id != "" and batch.batch_id != "" and
+        (batch.documents.count >= 1 or batch.deleted_keys.count >= 1) and
+        batch.deleted_keys.count >= 0
+}
+
+rule SearchSyncDocumentIsKeyed {
+    when: document: SearchSyncDocument.created
+    ensures: document.record_key != "" and
+        (document.tenant = null or document.tenant != "") and
+        (document.deployment = null or document.deployment != "")
+}
+
+rule SearchSyncReceiptCarriesPlanHash {
+    when: receipt: SearchSyncReceipt.created
+    ensures: receipt.index_id != "" and receipt.provider != "" and
+        receipt.batch_id != "" and receipt.plan_hash != "" and
+        receipt.indexed >= 0 and receipt.deleted >= 0 and
+        (receipt.dry_run = true or receipt.dry_run = false) and
+        (receipt.replayed = true or receipt.replayed = false)
+}
+
+rule SearchIndexEnsureReceiptIsExplicit {
+    when: receipt: SearchIndexEnsureReceipt.created
+    ensures: receipt.index_id != "" and receipt.provider != "" and
+        (receipt.created = true or receipt.existing = true) and
+        (receipt.created = false or receipt.existing = false)
+}
+
+rule SearchIndexHealthCarriesStatus {
+    when: health: SearchIndexHealth.created
+    ensures: health.index_id != "" and health.provider != "" and
+        health.status != "" and
+        (health.reachable = true or health.reachable = false)
 }
 
 rule SearchIndexDeclaresValidTargetAndLane {

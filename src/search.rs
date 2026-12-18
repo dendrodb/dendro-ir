@@ -2,7 +2,10 @@
 //! native capability matrix, and the provider abstraction used by native SQL
 //! lowering or external search backends.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::channel::Dialect;
+use crate::crypto::sha256;
 use crate::meta::{MetaError, MetaResult};
 use serde::{Deserialize, Serialize};
 
@@ -204,4 +207,129 @@ pub trait SearchProvider: Send + Sync {
     }
 
     fn search(&self, request: &SearchRequest) -> MetaResult<SearchResponse>;
+}
+
+/// One document supplied to an external search index during explicit sync.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchSyncDocument {
+    pub record_key: String,
+    #[serde(default)]
+    pub fields: BTreeMap<String, String>,
+    #[serde(default)]
+    pub tenant: Option<String>,
+    #[serde(default)]
+    pub deployment: Option<String>,
+}
+
+/// Explicit search-index synchronization batch: upserts and deletes keyed by
+/// stable record keys and a caller-visible idempotency batch id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchSyncBatch {
+    pub index_id: String,
+    pub batch_id: String,
+    #[serde(default)]
+    pub documents: Vec<SearchSyncDocument>,
+    #[serde(default)]
+    pub deleted_keys: Vec<String>,
+}
+
+impl SearchSyncBatch {
+    pub fn validate(&self) -> MetaResult<()> {
+        if self.index_id.trim().is_empty() {
+            return Err(MetaError::new("search sync batch index_id must be non-empty"));
+        }
+        if self.batch_id.trim().is_empty() {
+            return Err(MetaError::new("search sync batch batch_id must be non-empty"));
+        }
+        if self.documents.is_empty() && self.deleted_keys.is_empty() {
+            return Err(MetaError::new(
+                "search sync batch must contain at least one document or delete",
+            ));
+        }
+        let mut keys = BTreeSet::new();
+        for document in &self.documents {
+            if document.record_key.trim().is_empty() {
+                return Err(MetaError::new(
+                    "search sync document record_key must be non-empty",
+                ));
+            }
+            if !keys.insert(document.record_key.clone()) {
+                return Err(MetaError::new(format!(
+                    "search sync batch repeats record key `{}`",
+                    document.record_key
+                )));
+            }
+            if document.tenant.as_deref().is_some_and(|value| value.trim().is_empty()) {
+                return Err(MetaError::new(
+                    "search sync document tenant must be non-empty when present",
+                ));
+            }
+            if document
+                .deployment
+                .as_deref()
+                .is_some_and(|value| value.trim().is_empty())
+            {
+                return Err(MetaError::new(
+                    "search sync document deployment must be non-empty when present",
+                ));
+            }
+        }
+        for key in &self.deleted_keys {
+            if key.trim().is_empty() {
+                return Err(MetaError::new(
+                    "search sync deleted key must be non-empty",
+                ));
+            }
+            if !keys.insert(key.clone()) {
+                return Err(MetaError::new(format!(
+                    "search sync batch repeats record key `{key}` across documents/deletes"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Canonical SHA-256 hash binding a sync batch to its index, batch id,
+/// documents and deletes (dry-run plans and idempotent replay).
+pub fn search_sync_batch_hash(batch: &SearchSyncBatch) -> String {
+    let json = serde_json::to_vec(batch).unwrap_or_default();
+    sha256(&json)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchSyncReceipt {
+    pub index_id: String,
+    pub provider: String,
+    pub batch_id: String,
+    pub plan_hash: String,
+    #[serde(default)]
+    pub indexed: u64,
+    #[serde(default)]
+    pub deleted: u64,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub replayed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchIndexEnsureReceipt {
+    pub index_id: String,
+    pub provider: String,
+    pub created: bool,
+    pub existing: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchIndexHealth {
+    pub index_id: String,
+    pub provider: String,
+    pub reachable: bool,
+    pub status: String,
+    #[serde(default)]
+    pub document_count: Option<u64>,
 }

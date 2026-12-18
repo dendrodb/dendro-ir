@@ -1052,7 +1052,14 @@ members:
   native lane 在 IR 中以 `std.search(fields..., query, language?) -> !bool` 表达，
   只为 PG（`to_tsvector @@ plainto_tsquery`）与 MySQL（`MATCH ... AGAINST`）发射
   canonical SQL，其他方言 fail-closed；external lane 由 lowering 注入 provider 返回
-  主键集合作为语义键过滤，不把 provider 字段值直接拼入查询。
+  主键集合作为语义键过滤，不把 provider 字段值直接拼入查询。索引同步运维契约：
+  `SearchSyncDocument { record_key, fields, tenant?, deployment? }`、
+  `SearchSyncBatch { index_id, batch_id, documents, deleted_keys }`（非空 batch_id/
+  唯一 key/无文档与删除冲突）、canonical SHA-256 `search_sync_batch_hash`、
+  `SearchSyncReceipt { index_id, provider, batch_id, plan_hash, indexed, deleted,
+  dry_run, replayed }`、`SearchIndexEnsureReceipt { created, existing }` 与
+  `SearchIndexHealth { reachable, status, document_count? }`，用于真实外挂搜索引擎
+  适配器的显式索引建表/批量同步/幂等重放/健康检查。
 
 - **API / UI 元数据投影契约**（`dendro_ir::api_projection`）：显式从语义快照
   生成的中立元数据投影（非 compile/sync/activate 副作用，不含物理 relation/column

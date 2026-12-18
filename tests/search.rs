@@ -3,12 +3,14 @@
 
 use dendro_ir::caps::{lookup_target, Support};
 use dendro_ir::search::{
-    resolve_search_lane, search_capability_for_dialect, search_capability_matrix, SearchHit,
-    SearchIndexDef, SearchLane, SearchProvider, SearchProviderCapabilities, SearchRequest,
-    SearchResponse,
+    resolve_search_lane, search_capability_for_dialect, search_capability_matrix,
+    search_sync_batch_hash, SearchHit, SearchIndexDef, SearchLane, SearchProvider,
+    SearchProviderCapabilities, SearchRequest, SearchResponse, SearchSyncBatch,
+    SearchSyncDocument,
 };
 use dendro_ir::semantic::SemanticCatalogSnapshot;
 use dendro_ir::{AttrKind, Constraint, Dialect};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 struct StubProvider;
@@ -140,4 +142,41 @@ fn std_search_op_and_capabilities_are_registered() {
     assert_eq!(lookup_target("mysql-8.0").unwrap().capability("std.search"), Some(Support::Native));
     assert_eq!(lookup_target("sqlite-3.50").unwrap().capability("std.search"), Some(Support::Unsupported));
     assert_eq!(lookup_target("duckdb-2.0.1").unwrap().capability("std.search"), Some(Support::Unsupported));
+}
+
+
+#[test]
+fn search_sync_batch_validation_and_canonical_hash() {
+    let batch = SearchSyncBatch {
+        index_id: "orders_search".to_string(),
+        batch_id: "batch-1".to_string(),
+        documents: vec![SearchSyncDocument {
+            record_key: "1".to_string(),
+            fields: BTreeMap::from([("note".to_string(), "urgent".to_string())]),
+            tenant: Some("t1".to_string()),
+            deployment: None,
+        }],
+        deleted_keys: vec!["2".to_string()],
+    };
+    batch.validate().expect("valid batch");
+    let hash = search_sync_batch_hash(&batch);
+    assert_eq!(hash.len(), 64);
+    assert_eq!(hash, search_sync_batch_hash(&batch));
+    let mut changed = batch.clone();
+    changed.documents[0].fields.insert("note".to_string(), "other".to_string());
+    assert_ne!(hash, search_sync_batch_hash(&changed));
+
+    let mut duplicate = batch.clone();
+    duplicate.deleted_keys.push("1".to_string());
+    assert!(duplicate.validate().unwrap_err().to_string().contains("repeats record key"));
+    let mut empty = batch.clone();
+    empty.documents.clear();
+    empty.deleted_keys.clear();
+    assert!(empty.validate().unwrap_err().to_string().contains("at least one"));
+    let mut missing_batch = batch.clone();
+    missing_batch.batch_id.clear();
+    assert!(missing_batch.validate().is_err());
+    let mut missing_key = batch.clone();
+    missing_key.documents[0].record_key.clear();
+    assert!(missing_key.validate().is_err());
 }
