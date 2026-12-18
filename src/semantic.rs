@@ -2925,6 +2925,9 @@ pub struct SemanticCatalogSnapshot {
     pub actions: BTreeMap<String, SemanticActionDef>,
     #[serde(default)]
     pub state_machines: BTreeMap<String, StateMachineDef>,
+    /// Declared full-text search indexes over semantic entities/views.
+    #[serde(default)]
+    pub search_indexes: BTreeMap<String, crate::search::SearchIndexDef>,
     /// Provenance sources per semantic declaration id.
     #[serde(default)]
     pub provenance: BTreeMap<String, Vec<String>>,
@@ -2954,6 +2957,7 @@ impl Default for SemanticCatalogSnapshot {
             rules: BTreeMap::new(),
             actions: BTreeMap::new(),
             state_machines: BTreeMap::new(),
+            search_indexes: BTreeMap::new(),
             provenance: BTreeMap::new(),
         }
     }
@@ -3406,6 +3410,27 @@ impl SemanticCatalogSnapshot {
     pub fn state_machine(&self, reference: &str) -> Option<&StateMachineDef> {
         self.state_machines
             .get(reference.strip_prefix("state_machine:").unwrap_or(reference))
+    }
+
+    pub fn search_index(&self, reference: &str) -> Option<&crate::search::SearchIndexDef> {
+        let id = reference
+            .strip_prefix("search_index:")
+            .or_else(|| reference.strip_prefix("search:"))
+            .unwrap_or(reference);
+        self.search_indexes.get(id)
+    }
+
+    /// Search indexes targeting a semantic object reference (`entity:<id>` or
+    /// `view:<id>`), sorted deterministically by index id.
+    pub fn search_indexes_for_target(&self, target: &str) -> Vec<&crate::search::SearchIndexDef> {
+        let target = target.trim();
+        let mut indexes: Vec<&crate::search::SearchIndexDef> = self
+            .search_indexes
+            .values()
+            .filter(|index| index.target.eq_ignore_ascii_case(target))
+            .collect();
+        indexes.sort_by(|left, right| left.id.cmp(&right.id));
+        indexes
     }
 
     pub fn action(&self, reference: &str) -> Option<&SemanticActionDef> {

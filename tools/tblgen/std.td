@@ -240,6 +240,15 @@ def JsonGet : Std_Op<"json_get", [Pure]> {
   let assemblyFormat = "$document `,` $path attr-dict `:` type($result)";
 }
 
+def Search : Std_Op<"search", [Pure]> {
+  // Full-text predicate over one or more searchable field expressions.
+  // `query` is structured text; `language` defaults to `simple`.
+  let arguments = (ins Variadic<Scalar>:$fields, StrAttr:$query,
+                    OptionalAttr<StrAttr>:$language);
+  let results = (outs Bool:$result);
+  let assemblyFormat = "$fields attr-dict `:` type($result)";
+}
+
 def ArrayIndex : Std_Op<"array_index", [Pure]> {
   // Array + index -> element (negative indexes count from the end).
   let arguments = (ins Scalar:$items, Scalar:$index);
@@ -263,6 +272,22 @@ def CollectionCount : Std_Op<"collection_count", [Pure]> {
                     ListAttr<StrAttr>:$member_columns);
   let results = (outs Scalar:$result);
   let assemblyFormat = "$keys attr-dict `:` type($result)";
+}
+
+def CollectionAggregate : Std_Op<"collection_aggregate", [Pure]> {
+  // Correlated scalar aggregate over an owned aggregate member collection.
+  let arguments = (ins Variadic<Scalar>:$keys, StrAttr:$relation, StrAttr:$alias,
+                    StrAttr:$function, StrAttr:$field, BoolAttr:$distinct);
+  let results = (outs Scalar:$result);
+  let assemblyFormat = "$keys attr-dict `:` type($result)";
+}
+
+def DerivedAggregate : Std_Op<"derived_aggregate", [Pure]> {
+  // Derived relation-level aggregate projection without extra operands.
+  let arguments = (ins StrAttr:$relation, StrAttr:$alias, StrAttr:$derived_alias,
+                    StrAttr:$function, StrAttr:$field, BoolAttr:$distinct);
+  let results = (outs Plan:$result);
+  let assemblyFormat = "attr-dict `:` type($result)";
 }
 
 def Like : Std_Op<"like", [Pure]> {

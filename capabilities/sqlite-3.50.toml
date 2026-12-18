@@ -31,6 +31,7 @@
 "std.in_list" = "native"
 "std.between" = "native"
 "std.like" = "native"
+"std.search" = "unsupported"
 "std.json_get" = "native"
 "std.collection_count" = "native"
 "std.collection_aggregate" = "native"

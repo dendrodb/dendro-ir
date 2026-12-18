@@ -3,15 +3,15 @@
 // Source of truth: `crates/dendro-ir/capabilities/*.toml`.  Regenerate after
 // every capability change; `regen-caps --check` (run by the test suite) fails on drift.
 //
-// source_hash: 0x28378d19
-//   capabilities/duckdb-2.0.1.toml: 0xc89047b5
-//   capabilities/mysql-8.0.toml: 0x4caacb15
-//   capabilities/pg-16.toml: 0x1068d2f3
-//   capabilities/sqlite-3.50.toml: 0xeab47edb
+// source_hash: 0x35cc31cd
+//   capabilities/duckdb-2.0.1.toml: 0x2e328baa
+//   capabilities/mysql-8.0.toml: 0xec29e496
+//   capabilities/pg-16.toml: 0x435baa6e
+//   capabilities/sqlite-3.50.toml: 0x71888910
 
 use crate::caps::{Capability, LossKind, Support, TargetProfile};
 
-pub const SOURCE_HASH: u32 = 0x28378d19;
+pub const SOURCE_HASH: u32 = 0x35cc31cd;
 
 // Layout is owned by the generator so `--check` can compare bytes exactly.
 #[rustfmt::skip]
@@ -81,6 +81,7 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "std.returning", support: Support::Native },
             Capability { op: "std.scalar_subquery", support: Support::Native },
             Capability { op: "std.scan", support: Support::Native },
+            Capability { op: "std.search", support: Support::Unsupported },
             Capability { op: "std.setop", support: Support::Native },
             Capability { op: "std.sort", support: Support::Native },
             Capability { op: "std.syntax_node", support: Support::Native },
@@ -154,6 +155,7 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "std.returning", support: Support::Unsupported },
             Capability { op: "std.scalar_subquery", support: Support::Native },
             Capability { op: "std.scan", support: Support::Native },
+            Capability { op: "std.search", support: Support::Native },
             Capability { op: "std.setop", support: Support::Native },
             Capability { op: "std.sort", support: Support::Native },
             Capability { op: "std.syntax_node", support: Support::Native },
@@ -227,6 +229,7 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "std.returning", support: Support::Native },
             Capability { op: "std.scalar_subquery", support: Support::Native },
             Capability { op: "std.scan", support: Support::Native },
+            Capability { op: "std.search", support: Support::Native },
             Capability { op: "std.setop", support: Support::Native },
             Capability { op: "std.sort", support: Support::Native },
             Capability { op: "std.syntax_node", support: Support::Native },
@@ -300,6 +303,7 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "std.returning", support: Support::Native },
             Capability { op: "std.scalar_subquery", support: Support::Native },
             Capability { op: "std.scan", support: Support::Native },
+            Capability { op: "std.search", support: Support::Unsupported },
             Capability { op: "std.setop", support: Support::Native },
             Capability { op: "std.sort", support: Support::Native },
             Capability { op: "std.syntax_node", support: Support::Native },

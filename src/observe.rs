@@ -590,6 +590,9 @@ pub struct RewriteContext<'a> {
     pub meta: &'a dyn MetaProvider,
     pub observability: Option<&'a dyn ObservabilityProvider>,
     pub semantic: Option<&'a dyn crate::semantic::SemanticProvider>,
+    /// Optional external full-text search provider used by search-index
+    /// lowering when a declared index selects the `external` lane.
+    pub search_provider: Option<&'a dyn crate::search::SearchProvider>,
     /// Optional runtime binding scope (dialect/deployment/tenant) for
     /// selecting scoped semantic bindings.
     pub scope: Option<&'a crate::semantic::SemanticScopeContext>,
@@ -610,6 +613,7 @@ impl<'a> RewriteContext<'a> {
             meta,
             observability: None,
             semantic: None,
+            search_provider: None,
             scope: None,
             access: None,
             native_rls_attestation: None,
@@ -625,6 +629,7 @@ impl<'a> RewriteContext<'a> {
             meta,
             observability: Some(observability),
             semantic: None,
+            search_provider: None,
             scope: None,
             access: None,
             native_rls_attestation: None,
@@ -640,6 +645,7 @@ impl<'a> RewriteContext<'a> {
             meta,
             observability: None,
             semantic: Some(semantic),
+            search_provider: None,
             scope: None,
             access: None,
             native_rls_attestation: None,
@@ -656,6 +662,7 @@ impl<'a> RewriteContext<'a> {
             meta,
             observability: Some(observability),
             semantic: Some(semantic),
+            search_provider: None,
             scope: None,
             access: None,
             native_rls_attestation: None,
@@ -668,6 +675,16 @@ impl<'a> RewriteContext<'a> {
         semantic: &'a dyn crate::semantic::SemanticProvider,
     ) -> Self {
         self.semantic = Some(semantic);
+        self
+    }
+
+    /// Supply an injected external full-text search provider for
+    /// `lane: external` search indexes.  No provider means fail-closed.
+    pub fn with_search_provider(
+        mut self,
+        provider: &'a dyn crate::search::SearchProvider,
+    ) -> Self {
+        self.search_provider = Some(provider);
         self
     }
 

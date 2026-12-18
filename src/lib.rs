@@ -76,6 +76,7 @@ pub mod scalar;
 pub mod schedule;
 pub mod scram;
 pub mod security;
+pub mod search;
 pub mod semantic;
 pub mod semantic_index;
 pub mod schema_std_gen;

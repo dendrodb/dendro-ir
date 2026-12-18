@@ -408,6 +408,57 @@ entity SemanticMaterializationPlan {
     audit: MaterializationAudit
 }
 
+value SearchLane { kind: db_native | external }
+
+entity SearchCapability {
+    dialect: String
+    native_fulltext: Boolean
+    external_provider: Boolean
+}
+
+entity SearchIndexDef {
+    id: String
+    target: String
+    fields: List<String>
+    lane: SearchLane
+    provider: String?
+    language: String
+    provenance: List<String>
+}
+
+entity SearchRequest {
+    index_id: String
+    target: String
+    query: String
+    fields: List<String>
+    language: String
+    limit: Integer?
+    offset: Integer
+    roles: List<String>
+    tenant: String?
+    deployment: String?
+    provider: String?
+}
+
+entity SearchHit {
+    record_key: String
+    score: Decimal
+}
+
+entity SearchResponse {
+    hits: List<SearchHit>
+    total: Integer?
+    provider: String
+}
+
+entity SearchProviderCapabilities {
+    name: String
+    supports_tenant_isolation: Boolean
+    supports_deployment_isolation: Boolean
+    supports_ranking: Boolean
+    supports_limit_offset: Boolean
+}
+
 entity FieldMaskDef {
     kind: String
     replacement: String?
@@ -526,6 +577,7 @@ entity SemanticCatalogSnapshot {
     rls_deployment_plans: List<RlsDeploymentPlan>
     types: List<SemanticTypeDef>
     dictionaries: List<DictionaryDef>
+    search_indexes: List<SearchIndexDef>
     provenance: List<String>
 }
 
@@ -1572,6 +1624,47 @@ rule OutboxEventCarriesAggregateProvenance {
     ensures: event.id != "" and event.aggregate_id != "" and
         event.root_record_key != "" and event.event_type != "" and
         event.revision >= 0 and event.snapshot_id != ""
+}
+
+rule SearchCapabilityDeclaresSupportedLanes {
+    when: capability: SearchCapability.created
+    ensures: capability.dialect != "" and
+        (capability.native_fulltext = true or capability.native_fulltext = false) and
+        (capability.external_provider = true or capability.external_provider = false)
+}
+
+rule SearchIndexDeclaresValidTargetAndLane {
+    when: index: SearchIndexDef.created
+    ensures: index.id != "" and index.language != "" and
+        (index.target.starts_with("entity:") or index.target.starts_with("view:")) and
+        (index.lane = db_native or index.lane = external) and
+        (index.lane = external implies index.provider != null and index.provider != "") and
+        (index.lane = db_native implies index.provider = null)
+}
+
+rule SearchRequestCarriesSemanticScope {
+    when: request: SearchRequest.created
+    ensures: request.index_id != "" and request.target != "" and request.query != "" and
+        request.language != "" and request.offset >= 0 and
+        (request.limit = null or request.limit > 0) and
+        (request.tenant = null or request.tenant != "") and
+        (request.deployment = null or request.deployment != "")
+}
+
+rule SearchHitCarriesOnlyRecordKeyAndScore {
+    when: hit: SearchHit.created
+    ensures: hit.record_key != "" and hit.score >= 0.0
+}
+
+rule SearchResponseCarriesProviderAndHits {
+    when: response: SearchResponse.created
+    ensures: response.provider != "" and response.hits.count >= 0 and
+        (response.total = null or response.total >= 0)
+}
+
+rule SearchProviderCapabilitiesAreExplicit {
+    when: capabilities: SearchProviderCapabilities.created
+    ensures: capabilities.name != ""
 }
 
 rule MaterializationTargetIsSupported {

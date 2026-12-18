@@ -1036,6 +1036,24 @@ members:
   文件 executor 输出 artifact、`.meta.json` sidecar 与 `.audit.jsonl` 审计，支持
   同 plan hash/snapshot 幂等重放与备份回滚）。
 
+- **全文搜索契约**：`SearchIndexDef { id, target, fields, lane, provider?,
+  language, provenance }` 声明在 Entity/View 上的语义全文索引，`target` 必须是
+  `entity:<id>` 或 `view:<id>`，`fields` 是目标上的规范字段 id；`lane` 为
+  `db_native`（要求 `provider = null`）或 `external`（必须有非空 `provider`）。
+  `SemanticCatalogSnapshot.search_indexes` 保存编译后的索引并提供
+  `search_index(reference)` / `search_indexes_for_target(target)` 查询。
+  方言能力矩阵 `search_capability_matrix()` 明确 PG/MySQL 支持 native full-text，
+  SQLite/DuckDB 仅支持 external provider；`resolve_search_lane(dialect, requested,
+  external_provider_available)` 对不支持组合 fail-closed。外部 provider 契约
+  `SearchProvider` 只返回 `SearchHit { record_key, score }`，不返回业务字段；
+  `SearchRequest` 携带 index/target/query/fields/language/limit/offset/roles/tenant/
+  deployment/provider，供 provider 执行租户/部署隔离与排序；最终数据读取仍由语义
+  查询按当前快照的字段/行策略、脱敏、tenant 绑定与版本语义执行，避免绕过策略。
+  native lane 在 IR 中以 `std.search(fields..., query, language?) -> !bool` 表达，
+  只为 PG（`to_tsvector @@ plainto_tsquery`）与 MySQL（`MATCH ... AGAINST`）发射
+  canonical SQL，其他方言 fail-closed；external lane 由 lowering 注入 provider 返回
+  主键集合作为语义键过滤，不把 provider 字段值直接拼入查询。
+
 ## 8. Policy 与字段/行权限
 
 Policy 是语义快照的一部分，文本声明必须以稳定 ID 和显式作用域表示；条件表达式使用
