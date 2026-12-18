@@ -452,6 +452,11 @@ pub enum RecordVersioning {
   `RecordVersionCarrier` 的持久化由运行时注入的旁路实现提供（如文件 sidecar
   适配器），不改变 Entity/业务表结构。
 
+- 事务固定快照：`TransactionSnapshotPin { snapshot_id, content_hash, epoch }` 由
+  事务/会话开始时捕获并固定；事务内查询、写入、pinned 历史记录读取的当前策略覆层与
+  scope 解析都绑定该 pin，不随后续 active snapshot 激活切换改变；多语义 Provider
+  组合的事务 pin 固定每个层的快照。
+
 - 持久化 DraftStore 契约：`DraftStoreStatus` 描述 `snapshot_id/store_revision/
   active_draft_count/terminal_draft_count/committed_aggregate_count`；
   `DraftStoreRecoveryPolicy { fail_on_snapshot_mismatch,
