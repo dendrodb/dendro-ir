@@ -914,11 +914,15 @@ members:
   dialect)` 返回 `ResolvedExtensionTable { id, binding_id?, physical_relation?,
   columns[] , provenance }`（`ResolvedExtensionTableColumn` 含字段/列/type/nullable/
   writable/sensitive）；无对应 binding 时保留逻辑 schema（physical/binding 为空）。
-- `SemanticRuleDef { id, target, when?, condition, severity: error|warning|info,
+- `SemanticRuleDef { id, target, when?, condition, phase?: pre_write|post_write|invariant,
   message?, actions[], provenance }`：target 指向 Entity/Aggregate/View；`when` 可选
   过滤，`condition` 是必须为真的结构化布尔 IR 表达式（false 为 violation），违反时
   按声明顺序触发 `actions`。
-- `SemanticActionDef { id, target, when?, effect, provenance }`，`ActionEffect` 闭合
+- `SemanticActionDef { id, target, when?, effect, provenance }`，`ActionEffect` 闭合（`reject` / `set_field` / `emit_event` / `invoke_handler`）。`invoke_handler`
+  经结构化 `ActionHandlerInvocation { action_id, handler, target, object_id, input,
+  record }` 调用运行时注入的 `ActionHandlerProvider`，返回
+  `ActionHandlerOutcome { fields, events, message?, payload }`；未注入 provider 或未知
+  handler/未知/派生/不可写字段 patch 均 fail-closed，不允许 raw SQL/核心硬编码业务逻辑。
   为 `reject { message? }` / `set_field { field, value }` / `emit_event { event,
   payload: map<string, SemanticExpr> }`；动作只产生结构化结果（拒绝/字段赋值/事件
   载荷），不执行 raw SQL 或任意副作用。表达式经 catalog expr 校验（引用作用域、

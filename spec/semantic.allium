@@ -489,6 +489,8 @@ value DraftAction { kind: read | write }
 
 value RuleSeverity { kind: error | warning | info }
 
+value RulePhase { kind: pre_write | post_write | invariant }
+
 entity PackageDependency {
     id: String
     version: String?
@@ -524,6 +526,7 @@ entity SemanticRuleDef {
     target: String
     guard: SemanticExpr?
     condition: SemanticExpr
+    phase: RulePhase
     severity: RuleSeverity
     message: String?
     actions: List<String>
@@ -535,6 +538,7 @@ entity ActionEffect {
     field: String?
     value: SemanticExpr?
     event: String?
+    handler: String?
 }
 
 entity SemanticActionDef {
@@ -543,6 +547,27 @@ entity SemanticActionDef {
     guard: SemanticExpr?
     effect: ActionEffect
     provenance: List<String>
+}
+
+entity ActionHandlerInvocation {
+    action_id: String
+    handler: String
+    target: String
+    object_id: String
+    input: List<String>
+    record: List<String>
+}
+
+entity ActionHandlerEvent {
+    event: String
+    payload: List<String>
+}
+
+entity ActionHandlerOutcome {
+    fields: List<String>
+    events: List<ActionHandlerEvent>
+    message: String?
+    payload: List<String>
 }
 
 entity PackageDef {
@@ -714,6 +739,7 @@ rule PackageHasStableIdentity {
 rule RuleHasTargetAndCondition {
     when: rule: SemanticRuleDef.created
     ensures: rule.id != "" and rule.target != "" and
+        (rule.phase = pre_write or rule.phase = post_write or rule.phase = invariant) and
         (rule.severity = error or rule.severity = warning or rule.severity = info)
 }
 
@@ -721,7 +747,21 @@ rule ActionHasTargetAndEffect {
     when: action: SemanticActionDef.created
     ensures: action.id != "" and action.target != "" and
         (action.effect.kind = "reject" or action.effect.kind = "set_field" or
-         action.effect.kind = "emit_event")
+         action.effect.kind = "emit_event" or action.effect.kind = "invoke_handler") and
+        (action.effect.kind = "invoke_handler" implies
+            action.effect.handler != null and action.effect.handler != "")
+}
+
+rule ActionHandlerInvocationCarriesStructuredInput {
+    when: invocation: ActionHandlerInvocation.created
+    ensures: invocation.action_id != "" and invocation.handler != "" and
+        invocation.target != "" and invocation.object_id != ""
+}
+
+rule ActionHandlerOutcomeIsStructured {
+    when: outcome: ActionHandlerOutcome.created
+    ensures: (outcome.message = null or outcome.message != "") and
+        outcome.events.count >= 0
 }
 
 rule ExtensionTableHasId {

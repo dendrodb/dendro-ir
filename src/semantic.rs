@@ -2045,6 +2045,37 @@ pub enum RuleSeverity {
     Info,
 }
 
+/// Evaluation phase of a business-object rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RulePhase {
+    /// Checked before write/action execution.
+    PreWrite,
+    /// Checked after declarative actions/handler patches.
+    PostWrite,
+    /// Invariant checked in both pre-write and post-write phases.
+    #[default]
+    Invariant,
+}
+
+impl RulePhase {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PreWrite => "pre_write",
+            Self::PostWrite => "post_write",
+            Self::Invariant => "invariant",
+        }
+    }
+
+    pub const fn applies_pre_write(self) -> bool {
+        matches!(self, Self::PreWrite | Self::Invariant)
+    }
+
+    pub const fn applies_post_write(self) -> bool {
+        matches!(self, Self::PostWrite | Self::Invariant)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SemanticRuleDef {
     pub id: String,
@@ -2052,6 +2083,8 @@ pub struct SemanticRuleDef {
     #[serde(default)]
     pub when: Option<SemanticExpr>,
     pub condition: SemanticExpr,
+    #[serde(default)]
+    pub phase: RulePhase,
     #[serde(default)]
     pub severity: RuleSeverity,
     #[serde(default)]
@@ -2078,6 +2111,13 @@ pub enum ActionEffect {
         #[serde(default)]
         payload: BTreeMap<String, SemanticExpr>,
     },
+    /// Invoke an externally injected [`ActionHandlerProvider`] by name with
+    /// structured TR expression inputs (never raw SQL).
+    InvokeHandler {
+        handler: String,
+        #[serde(default)]
+        input: BTreeMap<String, SemanticExpr>,
+    },
 }
 
 impl ActionEffect {
@@ -2086,6 +2126,7 @@ impl ActionEffect {
             Self::Reject { .. } => "reject",
             Self::SetField { .. } => "set_field",
             Self::EmitEvent { .. } => "emit_event",
+            Self::InvokeHandler { .. } => "invoke_handler",
         }
     }
 }
@@ -2099,6 +2140,46 @@ pub struct SemanticActionDef {
     pub effect: ActionEffect,
     #[serde(default)]
     pub provenance: Vec<String>,
+}
+
+/// Structured invocation passed to an injectable action handler provider.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ActionHandlerInvocation {
+    pub action_id: String,
+    pub handler: String,
+    pub target: String,
+    pub object_id: String,
+    #[serde(default)]
+    pub input: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub record: BTreeMap<String, serde_json::Value>,
+}
+
+/// Event emitted by an action handler outcome.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ActionHandlerEvent {
+    pub event: String,
+    #[serde(default)]
+    pub payload: BTreeMap<String, serde_json::Value>,
+}
+
+/// Structured outcome returned by an injectable action handler.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ActionHandlerOutcome {
+    /// Field patches (canonical or logical field names resolved by runtime).
+    #[serde(default)]
+    pub fields: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub events: Vec<ActionHandlerEvent>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub payload: BTreeMap<String, serde_json::Value>,
+}
+
+/// Injectible external action handler extension point.
+pub trait ActionHandlerProvider: Send + Sync {
+    fn invoke(&self, invocation: &ActionHandlerInvocation) -> MetaResult<ActionHandlerOutcome>;
 }
 
 /// Business object / extension package manifest grouping semantic declarations

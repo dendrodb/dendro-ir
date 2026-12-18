@@ -7,6 +7,7 @@ use std::sync::Arc;
 use dendro_ir::channel::Dialect;
 use dendro_ir::semantic::*;
 use dendro_ir::semantic::AggregateDeletePolicy;
+use dendro_ir::semantic::RulePhase;
 
 fn field(id: &str, type_name: &str) -> SemanticFieldDef {
     SemanticFieldDef {
@@ -984,6 +985,7 @@ fn package_contract_and_extension_table_binding_resolution() {
                 { "op": "literal", "value": "x" }
             ]
         })),
+        phase: RulePhase::Invariant,
         severity: RuleSeverity::Error,
         message: Some("must match".into()),
         actions: vec!["acme.esg.action".into()],
