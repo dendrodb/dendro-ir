@@ -1965,6 +1965,75 @@ pub struct DmlPolicyDecision {
     pub reasons: Vec<String>,
 }
 
+/// Mutations accepted by the aggregate write/transaction contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AggregateMutationKind {
+    Upsert,
+    Delete,
+}
+
+impl AggregateMutationKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AggregateMutationKind::Upsert => "upsert",
+            AggregateMutationKind::Delete => "delete",
+        }
+    }
+}
+
+/// One explicit aggregate-instance write request (root + owned members).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AggregateWriteRequest {
+    pub aggregate_id: String,
+    pub root_record_key: String,
+    /// Optimistic concurrency precondition: `None` means insert-only
+    /// (revision 0); `Some(n)` requires current revision `n`.
+    #[serde(default)]
+    pub expected_revision: Option<u64>,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+    pub kind: AggregateMutationKind,
+    #[serde(default)]
+    pub root: BTreeMap<String, serde_json::Value>,
+    /// Member entity reference -> member record key -> field id -> value.
+    #[serde(default)]
+    pub members: BTreeMap<String, BTreeMap<String, BTreeMap<String, serde_json::Value>>>,
+}
+
+/// Receipt returned for one committed (or idempotently replayed) aggregate write.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AggregateWriteReceipt {
+    pub aggregate_id: String,
+    pub root_record_key: String,
+    pub kind: AggregateMutationKind,
+    pub snapshot_id: String,
+    pub revision: u64,
+    #[serde(default)]
+    pub previous_revision: Option<u64>,
+    #[serde(default)]
+    pub replayed: bool,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+    #[serde(default)]
+    pub outbox_event_ids: Vec<String>,
+    #[serde(default)]
+    pub request_digest: String,
+}
+
+/// Transactional outbox event produced by an aggregate write.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OutboxEvent {
+    pub id: String,
+    pub aggregate_id: String,
+    pub root_record_key: String,
+    pub event_type: String,
+    pub revision: u64,
+    pub snapshot_id: String,
+    #[serde(default)]
+    pub payload: BTreeMap<String, serde_json::Value>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SemanticTypeForm {

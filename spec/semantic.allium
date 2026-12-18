@@ -1088,3 +1088,65 @@ rule BindingScopeOnlyMatchesDeclaredConstraints {
         (scope.deployment = null or scope.deployment != "") and
         (scope.tenant = null or scope.tenant != "")
 }
+
+value AggregateMutationKind { kind: upsert | delete }
+
+entity AggregateWriteRequest {
+    aggregate_id: String
+    root_record_key: String
+    expected_revision: Integer?
+    idempotency_key: String?
+    kind: AggregateMutationKind
+    member_entity_count: Integer
+    member_record_count: Integer
+}
+
+entity AggregateWriteReceipt {
+    aggregate_id: String
+    root_record_key: String
+    kind: AggregateMutationKind
+    snapshot_id: String
+    revision: Integer
+    previous_revision: Integer?
+    replayed: Boolean
+    idempotency_key: String?
+    outbox_event_ids: List<String>
+    request_digest: String
+}
+
+entity OutboxEvent {
+    id: String
+    aggregate_id: String
+    root_record_key: String
+    event_type: String
+    revision: Integer
+    snapshot_id: String
+    payload: List<String>
+}
+
+rule AggregateWriteRequestIsWellFormed {
+    when: request: AggregateWriteRequest.created
+    ensures: request.aggregate_id != "" and request.root_record_key != "" and
+        (request.kind = upsert or request.kind = delete) and
+        request.member_entity_count >= 0 and request.member_record_count >= 0 and
+        (request.expected_revision = null or request.expected_revision >= 0) and
+        (request.idempotency_key = null or request.idempotency_key != "")
+}
+
+rule AggregateWriteReceiptCarriesRevisionAndOutbox {
+    when: receipt: AggregateWriteReceipt.created
+    ensures: receipt.aggregate_id != "" and receipt.root_record_key != "" and
+        receipt.snapshot_id != "" and receipt.revision >= 0 and
+        (receipt.kind = upsert or receipt.kind = delete) and
+        (receipt.previous_revision = null or receipt.previous_revision >= 0) and
+        (receipt.replayed = true or receipt.replayed = false) and
+        (receipt.idempotency_key = null or receipt.idempotency_key != "") and
+        receipt.outbox_event_ids.count >= 0 and receipt.request_digest != ""
+}
+
+rule OutboxEventCarriesAggregateProvenance {
+    when: event: OutboxEvent.created
+    ensures: event.id != "" and event.aggregate_id != "" and
+        event.root_record_key != "" and event.event_type != "" and
+        event.revision >= 0 and event.snapshot_id != ""
+}
