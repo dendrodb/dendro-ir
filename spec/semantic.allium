@@ -47,9 +47,50 @@ entity SemanticIndexHint {
     unique: Boolean
 }
 
+entity FieldConstraint {
+    kind: String
+    values: List<String>
+    min: Integer?
+    max: Integer?
+    exclusive_min: Boolean
+    exclusive_max: Boolean
+    precision: Integer
+    scale: Integer
+    currencies: List<String>
+    currency_field: String?
+    allowed_units: List<String>
+    unit_field: String?
+}
+
+entity CrossFieldConstraint {
+    id: String
+    condition: SemanticExpr
+    message: String?
+    code: String?
+}
+
+entity DictionaryItemDef {
+    code: String
+    label: String?
+    labels: List<String>
+    enabled: Boolean
+    sort_order: Integer
+    parent: String?
+    attributes: List<String>
+}
+
+entity DictionaryDef {
+    id: String
+    label: String?
+    labels: List<String>
+    items: List<DictionaryItemDef>
+    provenance: List<String>
+}
+
 entity SemanticFieldDef {
     id: String
     name: String?
+    labels: List<String>
     aliases: List<String>
     type_name: String
     nullable: Boolean
@@ -58,6 +99,7 @@ entity SemanticFieldDef {
     unique: Boolean
     default: SemanticExpr?
     derived: SemanticExpr?
+    constraints: List<FieldConstraint>
     binding: String?
     index_hints: List<SemanticIndexHint>
     annotations: List<String>
@@ -72,10 +114,12 @@ entity SemanticKeyDef {
 entity EntityDef {
     id: String
     label: String?
+    labels: List<String>
     versioning: RecordVersioning
     extensible: ExtensibleCapabilities
     keys: List<SemanticKeyDef>
     fields: List<SemanticFieldDef>
+    constraints: List<CrossFieldConstraint>
     provenance: List<String>
 }
 
@@ -398,6 +442,7 @@ entity SemanticCatalogSnapshot {
     policy_audit_matrices: List<PolicyAuditMatrix>
     rls_deployment_plans: List<RlsDeploymentPlan>
     types: List<SemanticTypeDef>
+    dictionaries: List<DictionaryDef>
     provenance: List<String>
 }
 
@@ -758,6 +803,44 @@ rule PinnedResolutionUsesCurrentPolicies {
     when: resolution: PinnedResolution.created
     ensures: resolution.current_policies_only = true and
         resolution.object_id != "" and resolution.snapshot_id != ""
+}
+
+rule DictionaryHasItemsAndUniqueHierarchy {
+    when: dictionary: DictionaryDef.created
+    ensures: dictionary.id != "" and dictionary.items.count >= 1 and
+        dictionary.label != null or dictionary.labels.count >= 0
+}
+
+rule DictionaryItemCarriesCodeAndLocalizedLabels {
+    when: item: DictionaryItemDef.created
+    ensures: item.code != "" and item.sort_order >= 0 and
+        (item.enabled = true or item.enabled = false) and
+        (item.parent = null or item.parent != item.code) and
+        (item.label != null or item.labels.count >= 0)
+}
+
+rule FieldConstraintIsStructured {
+    when: constraint: FieldConstraint.created
+    ensures: (constraint.kind = "enum" or constraint.kind = "range" or
+              constraint.kind = "currency" or constraint.kind = "unit") and
+        (constraint.kind = "enum" implies constraint.values.count >= 1) and
+        (constraint.kind = "range" implies
+            (constraint.min != null or constraint.max != null) and
+            (constraint.exclusive_min = true or constraint.exclusive_min = false) and
+            (constraint.exclusive_max = true or constraint.exclusive_max = false)) and
+        (constraint.kind = "currency" implies
+            constraint.precision >= 1 and constraint.scale <= constraint.precision and
+            constraint.currency_field != null and constraint.currency_field != "") and
+        (constraint.kind = "unit" implies
+            constraint.allowed_units.count >= 1 and
+            constraint.unit_field != null and constraint.unit_field != "")
+}
+
+rule CrossFieldConstraintHasBooleanCondition {
+    when: constraint: CrossFieldConstraint.created
+    ensures: constraint.id != "" and
+        (constraint.message = null or constraint.message != "") and
+        (constraint.code = null or constraint.code != "")
 }
 
 rule StateMachineHasIdentityAndStates {

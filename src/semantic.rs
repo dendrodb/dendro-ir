@@ -193,6 +193,9 @@ pub struct SemanticFieldDef {
     pub id: String,
     #[serde(default)]
     pub name: Option<String>,
+    /// Multilingual field labels keyed by locale.
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
     #[serde(default)]
     pub aliases: Vec<String>,
     #[serde(rename = "type")]
@@ -209,6 +212,9 @@ pub struct SemanticFieldDef {
     pub default: Option<SemanticExpr>,
     #[serde(default)]
     pub derived: Option<SemanticExpr>,
+    /// Structured value constraints validated at compile/runtime.
+    #[serde(default)]
+    pub constraints: Vec<FieldConstraint>,
     #[serde(default)]
     pub binding: Option<String>,
     #[serde(default)]
@@ -221,6 +227,10 @@ pub struct SemanticFieldDef {
 }
 
 impl SemanticFieldDef {
+    pub fn localized_label(&self, locale: &str) -> Option<String> {
+        resolve_localized_label(&self.labels, self.name.as_deref(), locale)
+    }
+
     pub fn exposed_name(&self) -> &str {
         self.name.as_deref().unwrap_or(&self.id)
     }
@@ -247,6 +257,9 @@ pub struct EntityDef {
     pub id: String,
     #[serde(default)]
     pub label: Option<String>,
+    /// Multilingual labels keyed by locale (`en`, `zh-CN`, ...).
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
     #[serde(default)]
     pub versioning: RecordVersioning,
     #[serde(default)]
@@ -255,11 +268,18 @@ pub struct EntityDef {
     pub keys: Vec<SemanticKeyDef>,
     #[serde(default)]
     pub fields: Vec<SemanticFieldDef>,
+    /// Cross-field value constraints evaluated over a complete record.
+    #[serde(default)]
+    pub constraints: Vec<CrossFieldConstraint>,
     #[serde(default)]
     pub provenance: Vec<String>,
 }
 
 impl EntityDef {
+    pub fn localized_label(&self, locale: &str) -> Option<String> {
+        resolve_localized_label(&self.labels, self.label.as_deref(), locale)
+    }
+
     pub fn entity_ref(&self) -> String {
         format!("entity:{}", self.id)
     }
@@ -2373,6 +2393,180 @@ pub struct OutboxEvent {
     pub payload: BTreeMap<String, serde_json::Value>,
 }
 
+/// Localized label lookup with deterministic fallback: exact locale, base
+/// language, explicit fallback label, English locale, first sorted locale.
+pub fn resolve_localized_label(
+    labels: &BTreeMap<String, String>,
+    fallback: Option<&str>,
+    locale: &str,
+) -> Option<String> {
+    let requested = locale.trim();
+    if !requested.is_empty() {
+        if let Some(value) = labels
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(requested))
+            .map(|(_, value)| value.clone())
+        {
+            return Some(value);
+        }
+        let requested_base = requested
+            .split(['-', '_'])
+            .next()
+            .unwrap_or(requested)
+            .to_ascii_lowercase();
+        if !requested_base.is_empty() {
+            if let Some(value) = labels
+                .iter()
+                .filter(|(key, _)| {
+                    key.split(['-', '_'])
+                        .next()
+                        .is_some_and(|base| base.eq_ignore_ascii_case(&requested_base))
+                })
+                .min_by(|(left, _), (right, _)| left.cmp(right))
+                .map(|(_, value)| value.clone())
+            {
+                return Some(value);
+            }
+        }
+    }
+    if let Some(fallback) = fallback.map(str::trim).filter(|value| !value.is_empty()) {
+        return Some(fallback.to_string());
+    }
+    if let Some(value) = labels
+        .iter()
+        .filter(|(key, _)| {
+            key.eq_ignore_ascii_case("en")
+                || key
+                    .split(['-', '_'])
+                    .next()
+                    .is_some_and(|base| base.eq_ignore_ascii_case("en"))
+        })
+        .min_by(|(left, _), (right, _)| left.cmp(right))
+        .map(|(_, value)| value.clone())
+    {
+        return Some(value);
+    }
+    labels.values().next().cloned()
+}
+
+/// Structured field value constraint (enum/range/currency/unit).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FieldConstraint {
+    Enum {
+        values: Vec<String>,
+    },
+    Range {
+        #[serde(default)]
+        min: Option<f64>,
+        #[serde(default)]
+        max: Option<f64>,
+        #[serde(default)]
+        exclusive_min: bool,
+        #[serde(default)]
+        exclusive_max: bool,
+    },
+    Currency {
+        precision: u32,
+        scale: u32,
+        #[serde(default)]
+        currencies: Vec<String>,
+        currency_field: String,
+    },
+    Unit {
+        allowed_units: Vec<String>,
+        unit_field: String,
+    },
+}
+
+impl FieldConstraint {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Enum { .. } => "enum",
+            Self::Range { .. } => "range",
+            Self::Currency { .. } => "currency",
+            Self::Unit { .. } => "unit",
+        }
+    }
+}
+
+/// Cross-field record constraint evaluated against a complete entity record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CrossFieldConstraint {
+    pub id: String,
+    pub condition: SemanticExpr,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub code: Option<String>,
+}
+
+/// One dictionary item (code table entry) with localized labels and hierarchy.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DictionaryItemDef {
+    pub code: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub sort_order: i32,
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub attributes: BTreeMap<String, serde_json::Value>,
+}
+
+impl DictionaryItemDef {
+    pub fn localized_label(&self, locale: &str) -> Option<String> {
+        resolve_localized_label(&self.labels, self.label.as_deref(), locale)
+    }
+}
+
+/// Declarative dictionary / code table business object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DictionaryDef {
+    pub id: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
+    #[serde(default)]
+    pub items: Vec<DictionaryItemDef>,
+    #[serde(default)]
+    pub provenance: Vec<String>,
+}
+
+impl DictionaryDef {
+    pub fn dictionary_ref(&self) -> String {
+        format!("dictionary:{}", self.id)
+    }
+
+    pub fn item(&self, code: &str) -> Option<&DictionaryItemDef> {
+        self.items
+            .iter()
+            .find(|item| item.code.eq_ignore_ascii_case(code))
+    }
+
+    pub fn enabled_items(&self) -> Vec<&DictionaryItemDef> {
+        let mut items: Vec<&DictionaryItemDef> = self
+            .items
+            .iter()
+            .filter(|item| item.enabled)
+            .collect();
+        items.sort_by(|left, right| {
+            (left.sort_order, left.code.as_str()).cmp(&(right.sort_order, right.code.as_str()))
+        });
+        items
+    }
+
+    pub fn localized_label(&self, locale: &str) -> Option<String> {
+        resolve_localized_label(&self.labels, self.label.as_deref(), locale)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SemanticTypeForm {
@@ -2431,6 +2625,8 @@ pub struct SemanticCatalogSnapshot {
     #[serde(default)]
     pub types: BTreeMap<String, SemanticTypeDef>,
     #[serde(default)]
+    pub dictionaries: BTreeMap<String, DictionaryDef>,
+    #[serde(default)]
     pub packages: BTreeMap<String, PackageDef>,
     #[serde(default)]
     pub extension_tables: BTreeMap<String, ExtensionTableDef>,
@@ -2463,6 +2659,7 @@ impl Default for SemanticCatalogSnapshot {
             bindings: BTreeMap::new(),
             policies: BTreeMap::new(),
             types: BTreeMap::new(),
+            dictionaries: BTreeMap::new(),
             packages: BTreeMap::new(),
             extension_tables: BTreeMap::new(),
             rules: BTreeMap::new(),
@@ -2904,6 +3101,11 @@ impl SemanticCatalogSnapshot {
     pub fn rule(&self, reference: &str) -> Option<&SemanticRuleDef> {
         let id = reference.strip_prefix("rule:").unwrap_or(reference);
         self.rules.get(id)
+    }
+
+    pub fn dictionary(&self, reference: &str) -> Option<&DictionaryDef> {
+        self.dictionaries
+            .get(reference.strip_prefix("dictionary:").unwrap_or(reference))
     }
 
     pub fn state_machine(&self, reference: &str) -> Option<&StateMachineDef> {

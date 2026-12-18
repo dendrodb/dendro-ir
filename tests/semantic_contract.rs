@@ -25,6 +25,8 @@ fn field(id: &str, type_name: &str) -> SemanticFieldDef {
         index_hints: Vec::new(),
         annotations: BTreeMap::new(),
         extension_id: None,
+        labels: Default::default(),
+        constraints: Vec::new(),
     }
 }
 
@@ -35,7 +37,9 @@ fn snapshot() -> SemanticCatalogSnapshot {
     snapshot.entities.insert(
         "sales.order".into(),
         EntityDef {
-            id: "sales.order".into(),
+            labels: Default::default(),
+            constraints: Vec::new(),
+id: "sales.order".into(),
             label: Some("Sales Order".into()),
             versioning: RecordVersioning::Latest,
             extensible: ExtensibleCapabilities {
@@ -227,7 +231,9 @@ fn collection_snapshot() -> SemanticCatalogSnapshot {
     snapshot.entities.insert(
         "sales.order".into(),
         EntityDef {
-            id: "sales.order".into(),
+            labels: Default::default(),
+            constraints: Vec::new(),
+id: "sales.order".into(),
             label: None,
             versioning: RecordVersioning::Latest,
             extensible: Default::default(),
@@ -248,7 +254,9 @@ fn collection_snapshot() -> SemanticCatalogSnapshot {
     snapshot.entities.insert(
         "sales.order_line".into(),
         EntityDef {
-            id: "sales.order_line".into(),
+            labels: Default::default(),
+            constraints: Vec::new(),
+id: "sales.order_line".into(),
             label: None,
             versioning: RecordVersioning::Inherit,
             extensible: Default::default(),
@@ -324,6 +332,8 @@ fn collection_snapshot() -> SemanticCatalogSnapshot {
                 index_hints: Vec::new(),
                 annotations: BTreeMap::new(),
                 extension_id: None,
+                labels: Default::default(),
+                constraints: Vec::new(),
             }],
             persistence: ViewPersistence::Inline,
             extensible: Default::default(),
@@ -1405,7 +1415,9 @@ fn composite_member_resolution_expands_multi_column_and_nested_json_bindings() {
         },
     );
     let mut entity = EntityDef {
-        id: "invoice".into(),
+        labels: Default::default(),
+        constraints: Vec::new(),
+id: "invoice".into(),
         label: None,
         versioning: RecordVersioning::Latest,
         extensible: Default::default(),
@@ -1636,7 +1648,9 @@ fn nested_aggregate_collection_resolves_multi_hop_path_and_join_chain() {
     snap.scope = "default".into();
     snap.snapshot_id = "snap_nested_coll".into();
     let entity = |id: &str, versioning: RecordVersioning, fields: &[(&str, &str)]| EntityDef {
-        id: id.into(),
+        labels: Default::default(),
+        constraints: Vec::new(),
+id: id.into(),
         label: None,
         versioning,
         extensible: Default::default(),
@@ -1739,6 +1753,8 @@ fn nested_aggregate_collection_resolves_multi_hop_path_and_join_chain() {
         index_hints: Vec::new(),
         annotations: BTreeMap::new(),
         extension_id: None,
+        labels: Default::default(),
+        constraints: Vec::new(),
     };
     snap.views.insert(
         "sales.order.form".into(),

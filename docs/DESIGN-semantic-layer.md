@@ -925,6 +925,19 @@ members:
   `SemanticExpr`，actions 引用同目标 action；运行时转换校验状态/guard/终态，审批流
   支持角色授权、重复审批拒绝、阈值通过后原子更新状态字段与拒绝转入 reject_to，
   并生成审计事件；不产生物理 DDL。
+- **字典 BO 与多语言标签**：`DictionaryDef { id, label?, labels, items,
+  provenance }`，`DictionaryItemDef { code, label?, labels, enabled, sort_order,
+  parent?, attributes }`；`EntityDef`/`SemanticFieldDef` 增加 `labels` 多语言映射
+  （`resolve_localized_label` 确定性回退：精确 locale → 基础语言 → fallback →
+  en → 首个排序 locale）；字段类型 `dictionary:<id>` 引用字典，版本化快照内编译校验
+  并供运行时 `DictionaryRuntime` 解析 code/启用状态/层级/localized label。
+- **值类型约束**：`SemanticFieldDef.constraints: FieldConstraint[]`（`enum`
+  值域、`range` 上下界/开闭、`currency` precision/scale/currencies/currency_field、
+  `unit` allowed_units/unit_field），`EntityDef.constraints:
+  CrossFieldConstraint[] { id, condition, message?, code? }`；编译期校验结构/引用/
+  表达式作用域与 bool 类型；运行时 `ValueConstraintValidator` 校验字段值、字典 code、
+  货币精度/币种、单位与跨字段条件，违规返回可审计 `ConstraintViolation`（不隐式
+  DDL/物理 CHECK）。
 - `SemanticActionDef { id, target, when?, effect, provenance }`，`ActionEffect` 闭合（`reject` / `set_field` / `emit_event` / `invoke_handler`）。`invoke_handler`
   经结构化 `ActionHandlerInvocation { action_id, handler, target, object_id, input,
   record }` 调用运行时注入的 `ActionHandlerProvider`，返回
