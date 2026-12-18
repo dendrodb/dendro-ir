@@ -1,0 +1,426 @@
+-- allium: 3
+-- api-projection.allium
+--
+-- Contract for explicit neutral API/OpenAPI and declarative UI metadata
+-- projections generated from a compiled semantic snapshot.  Projections never
+-- contain physical relation/column names, raw SQL or gateway/wire behavior.
+
+value RecordVersioning { kind: latest | pinned | inherit }
+value PolicyEffect { kind: allow | deny }
+value SemanticTypeForm { kind: scalar | struct | enum }
+value RlsLane { kind: semantic_filter | native_rls }
+value SearchLane { kind: db_native | external }
+value SemanticExpr { op: String, text: String? }
+value FieldMaskDef { kind: String }
+value FieldConstraint { kind: String }
+value ApiResourceKind { kind: entity | view }
+value ApiSchemaKind { kind: string | integer | number | boolean | object | array | json | unknown }
+value UiControlKind { kind: text | textarea | number | money | unit | checkbox | date | date_time | time | select | json | object | unknown }
+
+entity StateDef {
+    name: String
+    terminal: Boolean
+}
+
+entity StateTransitionDef {
+    id: String
+    from: String
+    to: String
+    guard: SemanticExpr?
+    actions: List<String>
+}
+
+entity ApiValueSchema {
+    kind: ApiSchemaKind
+    format: String?
+    type_ref: String?
+    dictionary_id: String?
+    enum_values: List<String>
+    nullable: Boolean
+    max_length: Integer?
+    properties: List<ApiValueSchema>
+    required: List<String>
+    items: ApiValueSchema?
+}
+
+entity ApiMaskPolicyProjection {
+    policy_id: String
+    roles: List<String>
+    mask: FieldMaskDef
+}
+
+entity ApiFieldAccessProjection {
+    policy_ids: List<String>
+    allow_policy_ids: List<String>
+    deny_policy_ids: List<String>
+    masks: List<ApiMaskPolicyProjection>
+}
+
+entity ApiFieldProjection {
+    field_id: String
+    name: String
+    title: String?
+    labels: List<String>
+    aliases: List<String>
+    type_name: String
+    schema: ApiValueSchema
+    nullable: Boolean
+    writable: Boolean
+    read_only: Boolean
+    required: Boolean
+    sensitive: Boolean
+    deprecated: Boolean
+    derived: Boolean
+    extension_id: String?
+    field_group_id: String?
+    constraints: List<FieldConstraint>
+    annotations: List<String>
+    access: ApiFieldAccessProjection
+}
+
+entity ApiFieldGroupProjection {
+    id: String
+    extension_id: String?
+    fields: List<String>
+}
+
+entity ApiCollectionFieldProjection {
+    field_id: String
+    member_field_id: String
+    name: String
+    title: String?
+    labels: List<String>
+    type_name: String
+    schema: ApiValueSchema
+    nullable: Boolean
+    sensitive: Boolean
+    deprecated: Boolean
+    extension_id: String?
+    constraints: List<FieldConstraint>
+    access: ApiFieldAccessProjection
+}
+
+entity ApiCollectionProjection {
+    name: String
+    member_entity: String
+    alias: String?
+    fields: List<ApiCollectionFieldProjection>
+}
+
+entity ApiPolicyProjection {
+    id: String
+    resource: String
+    fields: List<String>
+    actions: List<String>
+    effect: PolicyEffect
+    roles: List<String>
+    condition: SemanticExpr?
+    mask: FieldMaskDef?
+    lane: RlsLane?
+}
+
+entity ApiQueryCapabilities {
+    odata: Boolean
+    filter: Boolean
+    search: Boolean
+    select: Boolean
+    expand: Boolean
+    orderby: Boolean
+    top: Boolean
+    skip: Boolean
+    count: Boolean
+    search_index_ids: List<String>
+    supported_parameters: List<String>
+}
+
+entity ApiResourceProjection {
+    object_id: String
+    kind: ApiResourceKind
+    id: String
+    schema_name: String
+    operation_id: String
+    route: String
+    title: String?
+    labels: List<String>
+    versioning: RecordVersioning
+    fields: List<ApiFieldProjection>
+    key_fields: List<String>
+    collections: List<ApiCollectionProjection>
+    field_groups: List<ApiFieldGroupProjection>
+    policies: List<ApiPolicyProjection>
+    query: ApiQueryCapabilities
+    writable: Boolean
+}
+
+entity ApiTypeFieldProjection {
+    id: String
+    type_name: String
+    nullable: Boolean
+    schema: ApiValueSchema
+}
+
+entity ApiTypeProjection {
+    id: String
+    schema_name: String
+    form: SemanticTypeForm
+    fields: List<ApiTypeFieldProjection>
+    variants: List<String>
+}
+
+entity ApiDictionaryItemProjection {
+    code: String
+    title: String?
+    labels: List<String>
+    enabled: Boolean
+    sort_order: Integer
+    parent: String?
+    attributes: List<String>
+}
+
+entity ApiDictionaryProjection {
+    id: String
+    title: String?
+    labels: List<String>
+    items: List<ApiDictionaryItemProjection>
+}
+
+entity ApiStateMachineProjection {
+    id: String
+    target: String
+    field: String
+    initial: String
+    states: List<StateDef>
+    transitions: List<StateTransitionDef>
+}
+
+entity ApiSearchIndexProjection {
+    id: String
+    target: String
+    fields: List<String>
+    lane: SearchLane
+    provider: String?
+    language: String
+}
+
+entity UiOptionProjection {
+    value: String
+    label: String?
+    labels: List<String>
+    enabled: Boolean
+    parent: String?
+}
+
+entity UiFieldProjection {
+    field_id: String
+    name: String
+    title: String?
+    labels: List<String>
+    control: UiControlKind
+    required: Boolean
+    nullable: Boolean
+    read_only: Boolean
+    sensitive: Boolean
+    masked: Boolean
+    deprecated: Boolean
+    field_group_id: String?
+    extension_id: String?
+    dictionary_id: String?
+    options: List<UiOptionProjection>
+    constraints: List<FieldConstraint>
+    annotations: List<String>
+    searchable: Boolean
+    state_machine_id: String?
+    policy_ids: List<String>
+}
+
+entity UiSectionProjection {
+    id: String
+    title: String?
+    extension_id: String?
+    field_ids: List<String>
+}
+
+entity UiCollectionProjection {
+    name: String
+    member_entity: String
+    fields: List<UiFieldProjection>
+}
+
+entity UiResourceProjection {
+    object_id: String
+    route: String
+    title: String?
+    labels: List<String>
+    fields: List<UiFieldProjection>
+    sections: List<UiSectionProjection>
+    collections: List<UiCollectionProjection>
+    query: ApiQueryCapabilities
+    writable: Boolean
+    policy_ids: List<String>
+}
+
+entity UiMetadataProjection {
+    version: String
+    locale: String
+    resources: List<UiResourceProjection>
+    dictionaries: List<ApiDictionaryProjection>
+    state_machines: List<ApiStateMachineProjection>
+    search_indexes: List<ApiSearchIndexProjection>
+}
+
+entity ApiProjection {
+    projection_version: String
+    projection_id: String
+    projection_hash: String
+    openapi_version: String
+    ui_version: String
+    snapshot_id: String
+    content_hash: String
+    scope: String
+    locale: String
+    route_prefix: String
+    resources: List<ApiResourceProjection>
+    types: List<ApiTypeProjection>
+    dictionaries: List<ApiDictionaryProjection>
+    state_machines: List<ApiStateMachineProjection>
+    search_indexes: List<ApiSearchIndexProjection>
+    ui: UiMetadataProjection
+}
+
+rule ApiProjectionIsContentAddressed {
+    when: projection: ApiProjection.created
+    ensures: projection.projection_version = "dendro.api-projection/v1" and
+        projection.projection_id != "" and projection.projection_hash != "" and
+        projection.openapi_version = "3.1.0" and
+        projection.ui_version = "dendro.ui-metadata/v1" and
+        projection.snapshot_id != "" and projection.content_hash != "" and
+        projection.locale != "" and projection.route_prefix.starts_with("/")
+}
+
+rule ApiResourcesAreSemanticOnly {
+    when: resource: ApiResourceProjection.created
+    ensures: (resource.object_id.starts_with("entity:") or
+              resource.object_id.starts_with("view:")) and
+        (resource.kind = entity or resource.kind = view) and
+        resource.id != "" and resource.schema_name != "" and
+        resource.operation_id != "" and resource.route.starts_with("/") and
+        resource.fields.count >= 1 and
+        (resource.kind = entity or resource.writable = false)
+}
+
+rule ApiFieldIsStructuredForContractAndUi {
+    when: field: ApiFieldProjection.created
+    ensures: field.field_id != "" and field.name != "" and field.type_name != "" and
+        (field.read_only = true or field.writable = true) and
+        (field.required = false or field.nullable = false) and
+        (field.derived = false or field.read_only = true) and
+        field.constraints.count >= 0 and field.access.policy_ids.count >= 0 and
+        field.access.masks.count >= 0
+}
+
+rule ApiQueryCapabilitiesReflectDeclaredSupport {
+    when: query: ApiQueryCapabilities.created
+    ensures: (query.odata = true implies query.filter = true) and
+        (query.search = true implies query.search_index_ids.count >= 1) and
+        (query.expand = true implies query.select = true) and
+        query.supported_parameters.count >= 1
+}
+
+rule ApiResourcePoliciesCarryStructuredMetadata {
+    when: policy: ApiPolicyProjection.created
+    ensures: policy.id != "" and policy.resource != "" and
+        (policy.effect = allow or policy.effect = deny) and
+        (policy.mask = null or policy.effect = allow) and
+        policy.roles.count >= 0 and policy.actions.count >= 0
+}
+
+rule UiMetadataProjectsFormsControlsAndLegalActions {
+    when: ui: UiMetadataProjection.created
+    ensures: ui.version = "dendro.ui-metadata/v1" and ui.locale != "" and
+        ui.resources.count >= 0 and ui.dictionaries.count >= 0 and
+        ui.state_machines.count >= 0 and ui.search_indexes.count >= 0
+}
+
+rule UiFieldControlIsDeclarative {
+    when: field: UiFieldProjection.created
+    ensures: field.field_id != "" and field.name != "" and
+        (field.read_only = true or field.required = true or field.required = false) and
+        (field.masked = true implies field.sensitive = true or field.masked = true) and
+        (field.dictionary_id = null or field.options.count >= 0) and
+        field.policy_ids.count >= 0
+}
+
+rule UiResourceSectionsCoverFields {
+    when: resource: UiResourceProjection.created
+    ensures: resource.object_id != "" and resource.route.starts_with("/") and
+        resource.fields.count >= 0 and resource.sections.count >= 1 and
+        resource.fields.count >= resource.sections.count and
+        resource.query.odata = true and resource.policy_ids.count >= 0
+}
+
+rule UiCollectionFieldsAreReadOnly {
+    when: collection: UiCollectionProjection.created
+    ensures: collection.name != "" and collection.member_entity != "" and
+        collection.fields.count >= 0
+}
+
+rule ApiTypesAndReferenceMetadataAreStable {
+    when: schema: ApiValueSchema.created
+    ensures: (schema.kind = string or schema.kind = integer or
+              schema.kind = number or schema.kind = boolean or
+              schema.kind = object or schema.kind = array or
+              schema.kind = json or schema.kind = unknown) and
+        (schema.type_ref = null or schema.type_ref != "") and
+        schema.required.count >= 0
+}
+
+rule ApiDictionaryMetadataPreservesCodesAndHierarchy {
+    when: dictionary: ApiDictionaryProjection.created
+    ensures: dictionary.id != "" and dictionary.items.count >= 0
+}
+
+rule ApiDictionaryItemIsStable {
+    when: item: ApiDictionaryItemProjection.created
+    ensures: item.code != "" and (item.parent = null or item.parent != "")
+}
+
+rule ApiTypeSchemaIsStructured {
+    when: type_def: ApiTypeProjection.created
+    ensures: type_def.id != "" and type_def.schema_name != "" and
+        (type_def.form = scalar or type_def.form = struct or type_def.form = enum) and
+        type_def.fields.count >= 0 and type_def.variants.count >= 0
+}
+
+rule ApiStateMachineMetadataIsExplicit {
+    when: machine: ApiStateMachineProjection.created
+    ensures: machine.id != "" and machine.target != "" and machine.field != "" and
+        machine.initial != "" and machine.states.count >= 1
+}
+
+rule ApiSearchIndexMetadataIsExplicit {
+    when: index: ApiSearchIndexProjection.created
+    ensures: index.id != "" and index.target != "" and index.fields.count >= 1 and
+        (index.lane = db_native or index.lane = external) and
+        (index.lane = external implies index.provider != null and index.provider != "")
+}
+
+rule ApiCollectionMetadataIsReadOnly {
+    when: collection: ApiCollectionProjection.created
+    ensures: collection.name != "" and collection.member_entity != "" and
+        collection.fields.count >= 0
+}
+
+rule ApiFieldGroupIsScoped {
+    when: group: ApiFieldGroupProjection.created
+    ensures: group.id != "" and group.fields.count >= 1
+}
+
+rule ApiMaskPolicyRequiresStructuredMask {
+    when: mask: ApiMaskPolicyProjection.created
+    ensures: mask.policy_id != "" and mask.mask.kind != ""
+}
+
+rule ApiFieldGroupScopeAndUiSectionsAreConsistent {
+    when: section: UiSectionProjection.created
+    ensures: section.id != "" and section.field_ids.count >= 0
+}

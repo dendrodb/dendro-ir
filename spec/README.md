@@ -21,6 +21,10 @@
   `ObservabilityCapabilities`/`RelationObservation`/`IndexObservation`/
   `QueryObservation`/`ExecutionProfile`/`FeedbackObservation`/`StatsFreshness`/
   `RewriteContext`），方言观测特性与设置同样带 namespace 前缀；
+- `api-projection.allium`：中立 API/OpenAPI 与声明式 UI 元数据投影契约
+  （`ApiProjection`/`ApiResourceProjection`/`ApiFieldProjection`/`ApiValueSchema`/
+  `UiMetadataProjection`/`UiFieldProjection`/`UiSectionProjection` 等），只含语义
+  元数据，不含物理 relation/column、raw SQL 或 gateway 逻辑；
 - `semantic.allium`：语义层编译契约（`EntityDef`/`AggregateDef`/`ViewDef`/
   `ExtensionDef`/`BindingDef`/`PolicyDef`/`TypeDef`/`SemanticCatalogSnapshot`/
   `ResolvedSemanticRelation`、`RecordVersioning = latest|pinned|inherit`），文本
@@ -46,6 +50,7 @@ allium check spec/sql-frontend.allium
 allium check spec/metadata.allium
 allium check spec/observability.allium
 allium check spec/semantic.allium
+allium check spec/api-projection.allium
 allium analyse spec/logical.allium
 allium analyse spec/execution.allium
 allium analyse spec/wire.allium
@@ -53,6 +58,7 @@ allium analyse spec/sql-frontend.allium
 allium analyse spec/metadata.allium
 allium analyse spec/observability.allium
 allium analyse spec/semantic.allium
+allium analyse spec/api-projection.allium
 ```
 
 `tests/spec.rs` 断言所有 spec 文件零 error/warning、零 analyse findings；

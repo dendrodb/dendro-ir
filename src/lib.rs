@@ -7,6 +7,7 @@
 //! Design and migration plan: `docs/DESIGN-ir-v2-ssa.md`.
 
 pub mod adaptive;
+pub mod api_projection;
 pub mod analyze;
 pub mod arrow_chunk;
 pub mod auth;

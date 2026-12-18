@@ -111,7 +111,12 @@ fn spec_types_have_rust_counterparts() {
     let mut sources = String::new();
     rust_sources(Path::new("src"), &mut sources);
     let types = rust_types(&sources);
-    for spec in ["spec/logical.allium", "spec/execution.allium", "spec/semantic.allium"] {
+    for spec in [
+        "spec/logical.allium",
+        "spec/execution.allium",
+        "spec/semantic.allium",
+        "spec/api-projection.allium",
+    ] {
         let text = fs::read_to_string(spec).expect("read spec");
         for name in spec_types(&text) {
             if name == "Contract" {

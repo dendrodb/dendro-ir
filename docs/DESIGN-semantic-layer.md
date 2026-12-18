@@ -1054,6 +1054,19 @@ members:
   canonical SQL，其他方言 fail-closed；external lane 由 lowering 注入 provider 返回
   主键集合作为语义键过滤，不把 provider 字段值直接拼入查询。
 
+- **API / UI 元数据投影契约**（`dendro_ir::api_projection`）：显式从语义快照
+  生成的中立元数据投影（非 compile/sync/activate 副作用，不含物理 relation/column
+  名、raw SQL 或 gateway 逻辑）。`ApiProjection` 携带 content-addressed
+  `projection_id`/`projection_hash`、snapshot/content hash、locale/route_prefix、
+  `resources`（Entity/View 的字段、键、字段组、集合展开、字段级策略/脱敏 provenance、
+  行策略/结构化条件、OData/搜索能力与稳定 route/schema/operationId）、`types`
+  （声明 struct/enum 类型 schema）、`dictionaries`、`state_machines`、
+  `search_indexes` 与 `ui`（`UiMetadataProjection`：表单字段控件/选项/只读/必填/
+  敏感/脱敏/约束/字典控件/状态机引用/搜索标记及分组 sections/collections）。
+  `ApiValueSchema` 描述 string/integer/number/boolean/object/array/json 值的
+  format/type_ref/dictionary_id/enum/nullability/属性/required/长度；`dendro-semantic`
+  的 `build_api_projection` 负责快照投影和 OpenAPI 3.1 / UI JSON 渲染与校验。
+
 ## 8. Policy 与字段/行权限
 
 Policy 是语义快照的一部分，文本声明必须以稳定 ID 和显式作用域表示；条件表达式使用
