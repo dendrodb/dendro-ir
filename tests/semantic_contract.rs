@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use dendro_ir::channel::Dialect;
 use dendro_ir::semantic::*;
+use dendro_ir::semantic::AggregateDeletePolicy;
 
 fn field(id: &str, type_name: &str) -> SemanticFieldDef {
     SemanticFieldDef {
@@ -271,6 +272,9 @@ fn collection_snapshot() -> SemanticCatalogSnapshot {
             label: None,
             root: "entity:sales.order".into(),
             extensible: Default::default(),
+            delete_policy: AggregateDeletePolicy::Cascade,
+            soft_delete_field: None,
+            soft_delete_value: None,
             members: vec![AggregateMemberDef {
                 entity: "entity:sales.order_line".into(),
                 role: MemberRole::Child,
@@ -279,6 +283,9 @@ fn collection_snapshot() -> SemanticCatalogSnapshot {
                 collection: Some("lines".into()),
                 cardinality: Cardinality::Many,
                 versioning: RecordVersioning::Inherit,
+                delete_policy: AggregateDeletePolicy::Cascade,
+                soft_delete_field: None,
+                soft_delete_value: None,
                 join: AggregateJoin {
                     member_fields: vec!["entity:sales.order_line#order_id".into()],
                     parent_fields: vec!["entity:sales.order#id".into()],
@@ -797,6 +804,9 @@ fn draft_lifecycle_contract_and_aggregate_boundary_entities() {
             label: None,
             root: "entity:sales.order".into(),
             extensible: Default::default(),
+            delete_policy: AggregateDeletePolicy::Cascade,
+            soft_delete_field: None,
+            soft_delete_value: None,
             members: vec![AggregateMemberDef {
                 entity: "entity:sales.order_line".into(),
                 role: MemberRole::Child,
@@ -805,6 +815,9 @@ fn draft_lifecycle_contract_and_aggregate_boundary_entities() {
                 collection: Some("lines".into()),
                 cardinality: Cardinality::Many,
                 versioning: RecordVersioning::Inherit,
+                delete_policy: AggregateDeletePolicy::Cascade,
+                soft_delete_field: None,
+                soft_delete_value: None,
                 join: AggregateJoin {
                     member_fields: vec!["entity:sales.order_line#order_id".into()],
                     parent_fields: vec!["entity:sales.order#id".into()],
@@ -834,6 +847,9 @@ fn draft_lifecycle_contract_and_aggregate_boundary_entities() {
                 collection: Some("esg".into()),
                 cardinality: Cardinality::One,
                 versioning: RecordVersioning::Inherit,
+                delete_policy: AggregateDeletePolicy::Cascade,
+                soft_delete_field: None,
+                soft_delete_value: None,
                 join: AggregateJoin::default(),
             }],
             provenance: Vec::new(),
@@ -1663,6 +1679,9 @@ fn nested_aggregate_collection_resolves_multi_hop_path_and_join_chain() {
             label: None,
             root: "entity:sales.order".into(),
             extensible: Default::default(),
+            delete_policy: AggregateDeletePolicy::Cascade,
+            soft_delete_field: None,
+            soft_delete_value: None,
             members: vec![
                 AggregateMemberDef {
                     entity: "entity:sales.order_line".into(),
@@ -1672,6 +1691,9 @@ fn nested_aggregate_collection_resolves_multi_hop_path_and_join_chain() {
                     collection: Some("lines".into()),
                     cardinality: Cardinality::Many,
                     versioning: RecordVersioning::Inherit,
+                    delete_policy: AggregateDeletePolicy::Cascade,
+                    soft_delete_field: None,
+                    soft_delete_value: None,
                     join: AggregateJoin {
                         member_fields: vec!["entity:sales.order_line#order_id".into()],
                         parent_fields: vec!["entity:sales.order#id".into()],
@@ -1685,6 +1707,9 @@ fn nested_aggregate_collection_resolves_multi_hop_path_and_join_chain() {
                     collection: Some("notes".into()),
                     cardinality: Cardinality::Many,
                     versioning: RecordVersioning::Inherit,
+                    delete_policy: AggregateDeletePolicy::Cascade,
+                    soft_delete_field: None,
+                    soft_delete_value: None,
                     join: AggregateJoin {
                         member_fields: vec!["entity:sales.order_note#line_id".into()],
                         parent_fields: vec!["entity:sales.order_line#id".into()],

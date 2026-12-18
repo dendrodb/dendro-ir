@@ -15,6 +15,8 @@ value RecordVersioning { kind: latest | pinned | inherit }
 
 value MemberRole { kind: child | extension | detail }
 
+value AggregateDeletePolicy { kind: cascade | restrict | soft_delete }
+
 value Cardinality { kind: one | many }
 
 value ViewPersistence { kind: inline | runtime_cte }
@@ -91,6 +93,9 @@ entity AggregateMemberDef {
     cardinality: Cardinality
     versioning: RecordVersioning
     join: AggregateJoin
+    delete_policy: AggregateDeletePolicy
+    soft_delete_field: String?
+    soft_delete_value: String?
 }
 
 entity AggregateDef {
@@ -98,6 +103,9 @@ entity AggregateDef {
     label: String?
     root: String
     extensible: ExtensibleCapabilities
+    delete_policy: AggregateDeletePolicy
+    soft_delete_field: String?
+    soft_delete_value: String?
     members: List<AggregateMemberDef>
     provenance: List<String>
 }
@@ -845,6 +853,24 @@ rule EntityVersioningIsKnown {
     when: entity: EntityDef.created
     ensures: entity.versioning = latest or entity.versioning = pinned or
         entity.versioning = inherit
+}
+
+rule AggregateDeletePolicyIsExplicit {
+    when: aggregate: AggregateDef.created
+    ensures: (aggregate.delete_policy = cascade or aggregate.delete_policy = restrict or
+              aggregate.delete_policy = soft_delete) and
+        (aggregate.delete_policy = soft_delete implies
+            aggregate.soft_delete_field != null and aggregate.soft_delete_field != "") and
+        (aggregate.delete_policy != soft_delete implies
+            aggregate.soft_delete_field = null and aggregate.soft_delete_value = null)
+}
+
+rule AggregateMemberDeletePolicyIsExplicit {
+    when: member: AggregateMemberDef.created
+    ensures: (member.delete_policy = cascade or member.delete_policy = restrict or
+              member.delete_policy = soft_delete) and
+        (member.delete_policy = soft_delete implies
+            member.soft_delete_field != null and member.soft_delete_field != "")
 }
 
 rule AggregateHasRootEntityRef {

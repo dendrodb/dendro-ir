@@ -285,6 +285,29 @@ impl Default for MemberRole {
     }
 }
 
+/// Aggregate/member deletion strategy when the aggregate root is deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AggregateDeletePolicy {
+    /// Physically delete the aggregate root and cascade/apply member policies.
+    #[default]
+    Cascade,
+    /// Reject deletion when owned member rows exist; otherwise delete root.
+    Restrict,
+    /// Retain the aggregate record and mark the root/member soft-delete field.
+    SoftDelete,
+}
+
+impl AggregateDeletePolicy {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cascade => "cascade",
+            Self::Restrict => "restrict",
+            Self::SoftDelete => "soft_delete",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Cardinality {
@@ -303,7 +326,7 @@ pub struct AggregateJoin {
 }
 
 /// One owned member of an aggregate.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AggregateMemberDef {
     pub entity: String,
     #[serde(default)]
@@ -320,6 +343,16 @@ pub struct AggregateMemberDef {
     pub versioning: RecordVersioning,
     #[serde(default)]
     pub join: AggregateJoin,
+    /// What happens to this member's rows when the aggregate root is deleted.
+    #[serde(default)]
+    pub delete_policy: AggregateDeletePolicy,
+    /// Member field marked on soft delete (required when `delete_policy` is
+    /// `soft_delete`).
+    #[serde(default)]
+    pub soft_delete_field: Option<String>,
+    /// Marker value written on soft delete; defaults to boolean `true`.
+    #[serde(default)]
+    pub soft_delete_value: Option<serde_json::Value>,
 }
 
 /// Aggregate / business-object container.  `root` points to the entity that
@@ -332,6 +365,14 @@ pub struct AggregateDef {
     pub root: String,
     #[serde(default)]
     pub extensible: ExtensibleCapabilities,
+    #[serde(default)]
+    pub delete_policy: AggregateDeletePolicy,
+    /// Root field marked on aggregate soft delete (required for `soft_delete`).
+    #[serde(default)]
+    pub soft_delete_field: Option<String>,
+    /// Root marker value on soft delete; defaults to boolean `true`.
+    #[serde(default)]
+    pub soft_delete_value: Option<serde_json::Value>,
     #[serde(default)]
     pub members: Vec<AggregateMemberDef>,
     #[serde(default)]

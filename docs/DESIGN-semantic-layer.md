@@ -418,6 +418,13 @@ pub enum RecordVersioning {
   处理。对 `pinned` 的旧聚合，若要使用新元数据，必须执行显式的
   **aggregate upgrade**（整聚合转换/验证到目标快照）；不允许隐式把 root 升到新快照
   而成员仍停在旧快照。
+- **删除策略**：`AggregateDef` 与 `AggregateMemberDef` 声明 `deletePolicy ∈ {cascade,
+  restrict, softDelete}`；`cascade` 为默认（物理删除 root，成员按各自
+  cascade/restrict 处理）；`restrict` 在存在 owned 成员行时以受控错误拒绝删除；
+  `softDelete` 保留聚合记录并把配置的 `softDeleteField` 设为 `softDeleteValue`
+  （默认 `true`），成员 `softDelete` 需聚合同为 `softDelete` 且声明各自标记字段。
+  软删除标记写入仍受字段/行 write 策略约束；删除/软删除结果与 outbox 事件在单原子
+  提交点生效并记录 `delete_mode`。
 - **查询固定快照**：一次查询/事务在开始时解析并固定 `snapshotId`；快照激活切换只影响
   之后开始的事务。
 - **版本载体**：根/聚合实例的逻辑版本标记由 Binding/Provider 决定物理承载（系统字段、
