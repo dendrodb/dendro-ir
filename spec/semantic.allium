@@ -124,13 +124,36 @@ entity ViewExposeDef {
     alias: String?
 }
 
+value ExtensionLifecycle { kind: active | deprecated | tombstoned }
+
+entity ExtensionFieldLifecycle {
+    field_id: String
+    lifecycle: ExtensionLifecycle
+    replaced_by: String?
+    reason: String?
+}
+
+entity ExtensionFieldGroup {
+    id: String
+    fields: List<String>
+}
+
+entity ResolvedFieldGroup {
+    extension_id: String
+    id: String
+    fields: List<String>
+}
+
 entity ExtensionDef {
     id: String
     version: String?
     namespace: String?
     owner: String?
+    lifecycle: ExtensionLifecycle
     target: String
     fields: List<SemanticFieldDef>
+    field_lifecycle: List<ExtensionFieldLifecycle>
+    field_groups: List<ExtensionFieldGroup>
     expose: List<ViewExposeDef>
     members: List<AggregateMemberDef>
     provenance: List<String>
@@ -1016,4 +1039,31 @@ rule PhysicalIndexProvenanceAllowsRewriteOnlyWhenEnforced {
         (index.definition = null or index.definition != "") and
         index.relation_sources.count >= 0 and index.provenance != "" and
         (index.allows_rewrite = false or index.provenance = "physical_enforced")
+}
+
+rule ExtensionLifecycleIsDeclared {
+    when: extension: ExtensionDef.created
+    ensures: extension.id != "" and extension.target != "" and
+        (extension.lifecycle = active or extension.lifecycle = deprecated or
+         extension.lifecycle = tombstoned) and
+        extension.field_lifecycle.count >= 0 and extension.field_groups.count >= 0
+}
+
+rule ExtensionFieldLifecycleCarriesTombstoneMetadata {
+    when: entry: ExtensionFieldLifecycle.created
+    ensures: entry.field_id != "" and
+        (entry.lifecycle = active or entry.lifecycle = deprecated or
+         entry.lifecycle = tombstoned) and
+        (entry.replaced_by = null or entry.replaced_by != "") and
+        (entry.reason = null or entry.reason != "")
+}
+
+rule ExtensionFieldGroupIsNonEmpty {
+    when: group: ExtensionFieldGroup.created
+    ensures: group.id != "" and group.fields.count >= 1
+}
+
+rule ResolvedFieldGroupCarriesExtensionIdentity {
+    when: group: ResolvedFieldGroup.created
+    ensures: group.extension_id != "" and group.id != "" and group.fields.count >= 1
 }

@@ -397,6 +397,55 @@ pub struct ViewExposeDef {
     pub alias: Option<String>,
 }
 
+/// Lifecycle state of an extension or extension-added field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtensionLifecycle {
+    #[default]
+    Active,
+    Deprecated,
+    Tombstoned,
+}
+
+impl ExtensionLifecycle {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ExtensionLifecycle::Active => "active",
+            ExtensionLifecycle::Deprecated => "deprecated",
+            ExtensionLifecycle::Tombstoned => "tombstoned",
+        }
+    }
+}
+
+/// Lifecycle declaration for one extension-added field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionFieldLifecycle {
+    pub field_id: String,
+    #[serde(default)]
+    pub lifecycle: ExtensionLifecycle,
+    #[serde(default)]
+    pub replaced_by: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// Logical group of fields owned by one extension.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionFieldGroup {
+    pub id: String,
+    #[serde(default)]
+    pub fields: Vec<String>,
+}
+
+/// Resolved extension field group attached to a semantic relation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedFieldGroup {
+    pub extension_id: String,
+    pub id: String,
+    #[serde(default)]
+    pub fields: Vec<String>,
+}
+
 /// Extension: additive layer targeting an extensible entity, view or aggregate.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExtensionDef {
@@ -407,9 +456,15 @@ pub struct ExtensionDef {
     pub namespace: Option<String>,
     #[serde(default)]
     pub owner: Option<String>,
+    #[serde(default)]
+    pub lifecycle: ExtensionLifecycle,
     pub target: String,
     #[serde(default)]
     pub fields: Vec<SemanticFieldDef>,
+    #[serde(default)]
+    pub field_lifecycle: Vec<ExtensionFieldLifecycle>,
+    #[serde(default)]
+    pub field_groups: Vec<ExtensionFieldGroup>,
     #[serde(default)]
     pub expose: Vec<ViewExposeDef>,
     #[serde(default)]
@@ -421,6 +476,36 @@ pub struct ExtensionDef {
 impl ExtensionDef {
     pub fn extension_ref(&self) -> String {
         format!("extension:{}", self.id)
+    }
+
+    pub fn is_tombstoned(&self) -> bool {
+        self.lifecycle == ExtensionLifecycle::Tombstoned
+    }
+
+    pub fn field_lifecycle_state(&self, field_id: &str) -> ExtensionLifecycle {
+        if let Some(entry) = self
+            .field_lifecycle
+            .iter()
+            .find(|entry| entry.field_id.eq_ignore_ascii_case(field_id))
+        {
+            if entry.lifecycle == ExtensionLifecycle::Tombstoned {
+                return ExtensionLifecycle::Tombstoned;
+            }
+            if entry.lifecycle == ExtensionLifecycle::Deprecated {
+                return ExtensionLifecycle::Deprecated;
+            }
+        }
+        self.lifecycle
+    }
+
+    pub fn is_field_deprecated(&self, field_id: &str) -> bool {
+        self.field_lifecycle_state(field_id) == ExtensionLifecycle::Deprecated
+    }
+
+    pub fn tombstone_for(&self, field_id: &str) -> Option<&ExtensionFieldLifecycle> {
+        self.field_lifecycle
+            .iter()
+            .find(|entry| entry.field_id.eq_ignore_ascii_case(field_id))
     }
 }
 
@@ -1981,6 +2066,9 @@ pub struct ResolvedSemanticColumn {
     pub sensitive: bool,
     #[serde(default)]
     pub extension_id: Option<String>,
+    /// True when the owning extension/field is declared deprecated.
+    #[serde(default)]
+    pub deprecated: bool,
 }
 
 impl ResolvedSemanticColumn {
@@ -2074,6 +2162,8 @@ pub struct ResolvedSemanticRelation {
     pub columns: Vec<ResolvedSemanticColumn>,
     #[serde(default)]
     pub collections: Vec<ResolvedSemanticCollection>,
+    #[serde(default)]
+    pub field_groups: Vec<ResolvedFieldGroup>,
     /// Policies attached to the resolved resource (entity/view/root aggregate)
     /// evaluated by binder/lowering for field visibility and row filtering.
     #[serde(default)]
@@ -2784,6 +2874,27 @@ impl SemanticCatalogSnapshot {
         Ok(out)
     }
 
+    fn resolved_field_groups_for_target(&self, target: &str) -> Vec<ResolvedFieldGroup> {
+        let mut groups = Vec::new();
+        for extension in self.extensions.values() {
+            if extension.target != target || extension.is_tombstoned() {
+                continue;
+            }
+            for group in &extension.field_groups {
+                groups.push(ResolvedFieldGroup {
+                    extension_id: extension.id.clone(),
+                    id: group.id.clone(),
+                    fields: group.fields.clone(),
+                });
+            }
+        }
+        groups.sort_by(|a, b| {
+            (a.extension_id.as_str(), a.id.as_str())
+                .cmp(&(b.extension_id.as_str(), b.id.as_str()))
+        });
+        groups
+    }
+
     fn resolve_entity_relation(
         &self,
         entity: &EntityDef,
@@ -2921,6 +3032,11 @@ impl SemanticCatalogSnapshot {
                 kind: column_kind,
                 writable: field.writable,
                 sensitive: field.sensitive,
+                deprecated: field
+                    .extension_id
+                    .as_deref()
+                    .and_then(|extension_id| self.extensions.get(extension_id))
+                    .is_some_and(|extension| extension.is_field_deprecated(&field.id)),
                 extension_id: field.extension_id.clone(),
             });
         }
@@ -2941,6 +3057,7 @@ impl SemanticCatalogSnapshot {
             physical_relation: binding.relation_table_name(),
             columns,
             collections: Vec::new(),
+            field_groups: self.resolved_field_groups_for_target(&entity.entity_ref()),
             policies,
             versioning: entity.versioning,
         }))
@@ -3503,6 +3620,9 @@ impl SemanticCatalogSnapshot {
             // Resolve collections first so `<collection>.*` and
             // `<collection>.<field>` selections can expand joined columns.
             resolved.collections = self.resolve_view_collections(view, target_entity, dialect)?;
+            let mut view_groups = resolved.field_groups.clone();
+            view_groups.extend(self.resolved_field_groups_for_target(&view.view_ref()));
+            resolved.field_groups = view_groups;
             let collection_names: Vec<String> = resolved
                 .collections
                 .iter()
@@ -3642,6 +3762,13 @@ impl SemanticCatalogSnapshot {
                             kind: ResolvedColumnKind::Collection,
                             writable: false,
                             sensitive: member_column.sensitive,
+                            deprecated: member_column
+                                .extension_id
+                                .as_deref()
+                                .and_then(|id| self.extensions.get(id))
+                                .is_some_and(|extension| {
+                                    extension.is_field_deprecated(&member_column.field_id)
+                                }),
                             extension_id: member_column.extension_id.clone(),
                         };
                         register_view_column(&view.id, &mut resolved, &mut used_names, column)?;
@@ -3677,6 +3804,13 @@ impl SemanticCatalogSnapshot {
                         kind: ResolvedColumnKind::Collection,
                         writable: false,
                         sensitive: member_column.sensitive,
+                        deprecated: member_column
+                            .extension_id
+                            .as_deref()
+                            .and_then(|id| self.extensions.get(id))
+                            .is_some_and(|extension| {
+                                extension.is_field_deprecated(&member_column.field_id)
+                            }),
                         extension_id: member_column.extension_id.clone(),
                     };
                     register_view_column(&view.id, &mut resolved, &mut used_names, column)?;
@@ -3706,6 +3840,11 @@ impl SemanticCatalogSnapshot {
                     kind: ResolvedColumnKind::View,
                     writable: field.writable,
                     sensitive: field.sensitive,
+                    deprecated: field
+                        .extension_id
+                        .as_deref()
+                        .and_then(|id| self.extensions.get(id))
+                        .is_some_and(|extension| extension.is_field_deprecated(&field.id)),
                     extension_id: field.extension_id.clone(),
                 };
                 register_view_column(&view.id, &mut resolved, &mut used_names, column)?;
@@ -3737,6 +3876,11 @@ impl SemanticCatalogSnapshot {
                         kind: ResolvedColumnKind::View,
                         writable: field.writable,
                         sensitive: field.sensitive,
+                        deprecated: field
+                            .extension_id
+                            .as_deref()
+                            .and_then(|id| self.extensions.get(id))
+                            .is_some_and(|extension| extension.is_field_deprecated(&field.id)),
                         extension_id: field.extension_id.clone(),
                     };
                     register_view_column(&view.id, &mut resolved, &mut used_names, column)?;

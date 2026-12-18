@@ -65,11 +65,14 @@ fn snapshot() -> SemanticCatalogSnapshot {
             version: Some("1.0.0".into()),
             namespace: Some("acme".into()),
             owner: None,
+            lifecycle: ExtensionLifecycle::Active,
             target: "entity:sales.order".into(),
             fields: vec![SemanticFieldDef {
                 extension_id: Some("acme.esg".into()),
                 ..field("eco_level", "string(1)")
             }],
+            field_lifecycle: Vec::new(),
+            field_groups: Vec::new(),
             expose: Vec::new(),
             members: Vec::new(),
             provenance: Vec::new(),
@@ -817,8 +820,11 @@ fn draft_lifecycle_contract_and_aggregate_boundary_entities() {
             version: Some("1.0".into()),
             namespace: Some("acme".into()),
             owner: None,
+            lifecycle: ExtensionLifecycle::Active,
             target: "aggregate:sales.order".into(),
             fields: Vec::new(),
+            field_lifecycle: Vec::new(),
+            field_groups: Vec::new(),
             expose: Vec::new(),
             members: vec![AggregateMemberDef {
                 entity: "entity:acme.esg".into(),
