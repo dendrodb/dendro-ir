@@ -1,0 +1,146 @@
+-- allium: 3
+-- query-governance.allium
+--
+-- Contract for keyset/cursor pagination and query safety governance:
+-- content-bound opaque cursor tokens, stable-order binding, query timeout /
+-- max_rows / max_bytes / max_page_size limits, cooperative cancellation and
+-- governed streaming result pages.
+
+value SortDirection { kind: asc | desc }
+value KeysetCursorValue { kind: null | bool | int | number | text }
+value QueryLimitKind { kind: timeout | max_rows | max_bytes | max_page_size | cancelled }
+
+entity KeysetOrderKey {
+    field: String
+    direction: SortDirection
+}
+
+entity KeysetCursorBinding {
+    snapshot_id: String
+    content_hash: String
+    object_id: String
+    order: List<KeysetOrderKey>
+    filter_fingerprint: String
+    scope: String
+}
+
+entity KeysetCursorPayload {
+    version: String
+    snapshot_id: String
+    content_hash: String
+    object_id: String
+    order: List<KeysetOrderKey>
+    filter_fingerprint: String
+    scope: String
+    values: List<KeysetCursorValue>
+}
+
+entity QueryLimits {
+    timeout_ms: Integer?
+    max_rows: Integer?
+    max_bytes: Integer?
+    max_page_size: Integer?
+}
+
+entity QueryGovernanceError {
+    kind: QueryLimitKind
+    limit: Integer
+    observed: Integer
+    message: String
+}
+
+entity QueryCancelToken {
+    cancelled: Boolean
+}
+
+entity QueryStreamPage {
+    rows: Integer
+    bytes: Integer
+    has_more: Boolean
+    next_cursor: String?
+}
+
+entity QueryGovernor {
+    limits: QueryLimits
+    cancel: QueryCancelToken
+    started_ms: Integer
+    rows: Integer
+    bytes: Integer
+    pages: Integer
+}
+
+entity QueryGovernanceContract {
+    version: String
+    limits: QueryLimits
+    cursor: KeysetCursorPayload
+    page: QueryStreamPage
+    fail_closed: Boolean
+}
+
+rule KeysetCursorIsContentBound {
+    when: cursor: KeysetCursorPayload.created
+    ensures: cursor.version = "dendro.keyset-cursor/v1" and
+        cursor.snapshot_id != "" and cursor.content_hash != "" and
+        cursor.object_id != "" and cursor.scope != "" and
+        cursor.order.count >= 1 and cursor.order.count = cursor.values.count and
+        cursor.filter_fingerprint != ""
+}
+
+rule KeysetCursorBindingMatchesQueryShape {
+    when: binding: KeysetCursorBinding.created
+    ensures: binding.snapshot_id != "" and binding.content_hash != "" and
+        binding.object_id != "" and binding.order.count >= 1 and
+        binding.scope != "" and binding.filter_fingerprint != ""
+}
+
+rule KeysetOrderKeyIsExplicit {
+    when: key: KeysetOrderKey.created
+    ensures: key.field != "" and (key.direction = asc or key.direction = desc)
+}
+
+rule KeysetCursorValuesAreTyped {
+    when: value: KeysetCursorValue.created
+    ensures: value.kind = null or value.kind = bool or value.kind = int or
+        value.kind = number or value.kind = text
+}
+
+rule QueryLimitsArePositiveWhenSet {
+    when: limits: QueryLimits.created
+    ensures: (limits.timeout_ms = null or limits.timeout_ms > 0) and
+        (limits.max_rows = null or limits.max_rows > 0) and
+        (limits.max_bytes = null or limits.max_bytes > 0) and
+        (limits.max_page_size = null or limits.max_page_size > 0)
+}
+
+rule QueryGovernanceErrorCarriesKindAndCounters {
+    when: error: QueryGovernanceError.created
+    ensures: error.message != "" and error.limit >= 0 and error.observed >= 0 and
+        (error.kind = timeout or error.kind = max_rows or error.kind = max_bytes or
+         error.kind = max_page_size or error.kind = cancelled)
+}
+
+rule QueryCancelTokenIsCooperative {
+    when: token: QueryCancelToken.created
+    ensures: token.cancelled = true or token.cancelled = false
+}
+
+rule QueryStreamPageRequiresContinuationWhenMore {
+    when: page: QueryStreamPage.created
+    ensures: page.rows >= 0 and page.bytes >= 0 and
+        (page.has_more = true implies page.next_cursor != null and page.next_cursor != "") and
+        (page.next_cursor = null or page.next_cursor != "")
+}
+
+rule QueryGovernorEnforcesLimitsAcrossPages {
+    when: governor: QueryGovernor.created
+    ensures: governor.started_ms >= 0 and governor.rows >= 0 and
+        governor.bytes >= 0 and governor.pages >= 0 and
+        governor.limits.max_rows = null or governor.limits.max_rows > 0
+}
+
+rule QueryGovernanceContractIsFailClosed {
+    when: contract: QueryGovernanceContract.created
+    ensures: contract.version = "dendro.query-governance/v1" and
+        contract.fail_closed = true and contract.cursor.order.count >= 1 and
+        contract.page.rows >= 0 and contract.page.bytes >= 0
+}

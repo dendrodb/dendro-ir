@@ -593,6 +593,10 @@ pub struct RewriteContext<'a> {
     /// Optional external full-text search provider used by search-index
     /// lowering when a declared index selects the `external` lane.
     pub search_provider: Option<&'a dyn crate::search::SearchProvider>,
+    /// Optional query safety limits (timeout/max_rows/max_bytes/max_page_size).
+    pub query_limits: Option<&'a crate::query_governance::QueryLimits>,
+    /// Optional cooperative cancellation token for lowering/streaming.
+    pub cancel_token: Option<&'a crate::query_governance::QueryCancelToken>,
     /// Optional runtime binding scope (dialect/deployment/tenant) for
     /// selecting scoped semantic bindings.
     pub scope: Option<&'a crate::semantic::SemanticScopeContext>,
@@ -614,6 +618,8 @@ impl<'a> RewriteContext<'a> {
             observability: None,
             semantic: None,
             search_provider: None,
+            query_limits: None,
+            cancel_token: None,
             scope: None,
             access: None,
             native_rls_attestation: None,
@@ -630,6 +636,8 @@ impl<'a> RewriteContext<'a> {
             observability: Some(observability),
             semantic: None,
             search_provider: None,
+            query_limits: None,
+            cancel_token: None,
             scope: None,
             access: None,
             native_rls_attestation: None,
@@ -646,6 +654,8 @@ impl<'a> RewriteContext<'a> {
             observability: None,
             semantic: Some(semantic),
             search_provider: None,
+            query_limits: None,
+            cancel_token: None,
             scope: None,
             access: None,
             native_rls_attestation: None,
@@ -663,6 +673,8 @@ impl<'a> RewriteContext<'a> {
             observability: Some(observability),
             semantic: Some(semantic),
             search_provider: None,
+            query_limits: None,
+            cancel_token: None,
             scope: None,
             access: None,
             native_rls_attestation: None,
@@ -685,6 +697,24 @@ impl<'a> RewriteContext<'a> {
         provider: &'a dyn crate::search::SearchProvider,
     ) -> Self {
         self.search_provider = Some(provider);
+        self
+    }
+
+    /// Supply query safety limits (timeout/max rows/max bytes/page size).
+    pub fn with_query_limits(
+        mut self,
+        limits: &'a crate::query_governance::QueryLimits,
+    ) -> Self {
+        self.query_limits = Some(limits);
+        self
+    }
+
+    /// Supply a cooperative cancellation token checked by lowering callers.
+    pub fn with_cancel_token(
+        mut self,
+        token: &'a crate::query_governance::QueryCancelToken,
+    ) -> Self {
+        self.cancel_token = Some(token);
         self
     }
 

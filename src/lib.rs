@@ -58,6 +58,7 @@ pub mod pg;
 pub mod plan_cache;
 pub mod plan_key;
 pub mod protocol;
+pub mod query_governance;
 pub mod plan_passes;
 pub mod policy;
 pub mod raft;
