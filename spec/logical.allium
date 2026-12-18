@@ -177,3 +177,13 @@ invariant CollectionCountHasParentKeys {
         op.operands.count >= 1
 }
 
+invariant CollectionAggregateHasParentKeys {
+    for op in Contract.operations where op.name = "std.collection_aggregate":
+        op.operands.count >= 1
+}
+
+invariant DerivedAggregateIsAPlanSource {
+    for op in Contract.operations where op.name = "std.derived_aggregate":
+        op.operands.count = 0
+}
+

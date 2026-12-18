@@ -179,6 +179,47 @@ pub static OPS: &[OpInfo] = &[
         assembly_format: "$keys attr-dict `:` type($result)",
     },
     OpInfo {
+        name: "std.collection_aggregate",
+        operands: &[
+            Port { name: "keys", constraint: Constraint::Scalar, variadic: true, optional: false },
+        ],
+        results: &[
+            Port { name: "result", constraint: Constraint::Scalar, variadic: false, optional: false },
+        ],
+        attrs: &[
+            AttrInfo { name: "relation", kind: AttrKind::Atom("str") },
+            AttrInfo { name: "alias", kind: AttrKind::Atom("str") },
+            AttrInfo { name: "function", kind: AttrKind::Atom("str") },
+            AttrInfo { name: "field", kind: AttrKind::Atom("str") },
+            AttrInfo { name: "distinct", kind: AttrKind::Atom("bool") },
+        ],
+        regions: &[],
+        successors: &[],
+        traits: &[Trait::Pure],
+        portability: Portability::Standard,
+        assembly_format: "$keys attr-dict `:` type($result)",
+    },
+    OpInfo {
+        name: "std.derived_aggregate",
+        operands: &[],
+        results: &[
+            Port { name: "result", constraint: Constraint::Plan, variadic: false, optional: false },
+        ],
+        attrs: &[
+            AttrInfo { name: "relation", kind: AttrKind::Atom("str") },
+            AttrInfo { name: "alias", kind: AttrKind::Atom("str") },
+            AttrInfo { name: "derived_alias", kind: AttrKind::Atom("str") },
+            AttrInfo { name: "function", kind: AttrKind::Atom("str") },
+            AttrInfo { name: "field", kind: AttrKind::Atom("str") },
+            AttrInfo { name: "distinct", kind: AttrKind::Atom("bool") },
+        ],
+        regions: &[],
+        successors: &[],
+        traits: &[Trait::Pure],
+        portability: Portability::Standard,
+        assembly_format: "attr-dict `:` type($result)",
+    },
+    OpInfo {
         name: "std.comment",
         operands: &[
             Port { name: "input", constraint: Constraint::Any, variadic: false, optional: false },
