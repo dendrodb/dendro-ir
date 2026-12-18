@@ -956,3 +956,64 @@ rule RlsLaneResolutionCoverageIsExplicit {
     ensures: resolution.resolved_lane != native_rls or
         (resolution.policy_covered = true and resolution.relation_covered = true)
 }
+
+entity PhysicalIndexProvenance {
+    name: String
+    relation: String
+    method: String
+    unique: Boolean
+    primary: Boolean
+    valid: Boolean
+    ready: Boolean
+    key_columns: List<String>
+    expression_keys: List<String>
+    predicate: String?
+    include_columns: List<String>
+    origin: String?
+    definition: String?
+    relation_sources: List<String>
+    provenance: String
+    allows_rewrite: Boolean
+}
+
+entity IndexHintProvenance {
+    entity_id: String
+    field_id: String
+    hint_id: String
+    hint_fields: List<String>
+    declared_unique: Boolean
+    binding_id: String?
+    physical_relation: String?
+    mapped_columns: List<String>
+    matched_indexes: List<PhysicalIndexProvenance>
+    physical_unique_enforced: Boolean
+    issues: List<String>
+}
+
+rule IndexHintProvenanceCarriesPhysicalBinding {
+    when: hint: IndexHintProvenance.created
+    ensures: hint.entity_id != "" and hint.field_id != "" and hint.hint_id != "" and
+        hint.hint_fields.count >= 0 and
+        (hint.declared_unique = true or hint.declared_unique = false) and
+        (hint.binding_id = null or hint.binding_id != "") and
+        (hint.physical_relation = null or hint.physical_relation != "") and
+        hint.mapped_columns.count >= 0 and hint.matched_indexes.count >= 0 and
+        (hint.physical_unique_enforced = true or hint.physical_unique_enforced = false) and
+        hint.issues.count >= 0
+}
+
+rule PhysicalIndexProvenanceAllowsRewriteOnlyWhenEnforced {
+    when: index: PhysicalIndexProvenance.created
+    ensures: index.name != "" and index.relation != "" and index.method != "" and
+        (index.unique = true or index.unique = false) and
+        (index.primary = true or index.primary = false) and
+        (index.valid = true or index.valid = false) and
+        (index.ready = true or index.ready = false) and
+        index.key_columns.count >= 0 and index.expression_keys.count >= 0 and
+        (index.predicate = null or index.predicate != "") and
+        index.include_columns.count >= 0 and
+        (index.origin = null or index.origin != "") and
+        (index.definition = null or index.definition != "") and
+        index.relation_sources.count >= 0 and index.provenance != "" and
+        (index.allows_rewrite = false or index.provenance = "physical_enforced")
+}

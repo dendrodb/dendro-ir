@@ -911,6 +911,15 @@ pub trait MetaProvider: Send + Sync {
         Ok(None)
     }
 
+    /// Rich relation metadata when the provider has it (indexes with validity,
+    /// partial predicates, expressions and provenance).  Providers backed only
+    /// by compact [`TableDef`] may return `None`; consumers then fall back to
+    /// `table` + `IndexDef.provenance`.
+    fn relation_metadata(&self, name: &TableName) -> MetaResult<Option<Arc<RelationMetadata>>> {
+        let _ = name;
+        Ok(None)
+    }
+
     /// 函数挥发性（重写下推判断）。默认 None = 未知 → 保守处理
     fn function(&self, name: &str) -> MetaResult<Option<FunctionMeta>> {
         let _ = name;
@@ -2880,6 +2889,10 @@ impl MetaProvider for InMemoryMetadataCatalog {
 
     fn table(&self, name: &TableName) -> MetaResult<Option<Arc<TableDef>>> {
         self.table_def(&ObjectName::from_table_name(name))
+    }
+
+    fn relation_metadata(&self, name: &TableName) -> MetaResult<Option<Arc<RelationMetadata>>> {
+        MetadataProvider::relation(self, &ObjectName::from_table_name(name))
     }
 
     fn stats(&self, name: &TableName) -> MetaResult<Option<TableStats>> {

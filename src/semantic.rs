@@ -19,6 +19,10 @@ use crate::channel::Dialect;
 use crate::feedback::StatsFreshness;
 use crate::meta::{MetaError, MetaResult, ObjectName, TableName};
 use crate::observe::{ObservabilityProvider, RelationObservation};
+pub use crate::semantic_index::{
+    resolve_entity_index_hints_from_provider, resolve_index_hints, resolve_index_hints_from_provider,
+    rewrite_safe_indexes, IndexHintProvenance, PhysicalIndexProvenance,
+};
 
 pub const SEMANTIC_API_VERSION: &str = "dendro.semantic/v1";
 
