@@ -737,10 +737,22 @@ write:
   `TableDef::{rewrite_safe_unique_keys,has_rewrite_safe_unique_key}` 是统一门禁。
   `RelationMetadata::to_table_def` 将 rich 元数据按上述规则降级分类，旧序列化缺省为
   `Logical` 以 fail-closed。
-- `resolve_index_hints(snapshot, dialect, MetadataSnapshot)` 将 hint 字段经 binding 映射
-  为物理列并匹配物理索引，返回 `IndexHintProvenance`（含匹配索引 origin/definition/
-  relation sources/valid/ready 等物理 provenance）；`physical_unique_enforced` 仅在
-  valid+ready 非 partial 物理唯一索引精确覆盖时成立，逻辑 unique 永不冒充强制约束。
+- `resolve_index_hints(snapshot, dialect, MetadataSnapshot)` 与
+  `resolve_index_hints_from_provider(snapshot, dialect, MetaProvider)` 将 hint 字段经
+  binding 映射为物理列并匹配物理索引，返回 `IndexHintProvenance`（含匹配索引
+  origin/definition/relation sources/valid/ready/provenance/`allows_rewrite` 等物理
+  provenance）；类型与解析逻辑统一位于 `dendro_ir::semantic`/`semantic_index`，
+  `MetaProvider::relation_metadata` 优先提供 rich `RelationMetadata`，缺失时回退
+  compact `TableDef.indexes` 并按 `IndexDef.provenance` 分类；
+  `physical_unique_enforced` 仅在 valid+ready 非 partial 物理唯一索引精确覆盖时
+  成立，逻辑 unique 永不冒充强制约束。
+- 查询 lowering/optimizer 消费 `IndexHintProvenance` 做代价索引选择：只考虑
+  `allows_rewrite && valid && ready && !partial && expression_keys.is_empty()` 的
+  候选索引，按查询谓词（AND 合取等值/范围/IN/BETWEEN）匹配键列前缀，以 `CostModel`
+  （`TableStats` NDV/histogram 选择率、`index_scan_cost` vs `scan_cost`）选最低成本并
+  记录确定性 `cost.index.*` provenance；MySQL/SQLite 分别下推 `USE INDEX`/
+  `INDEXED BY`，PG/DuckDB 仅保留 IR annotation；逻辑/未验证/partial/表达式索引与
+  OR 谓词不驱动选择或下推。
 - 扩展字段统计/观测与 base 字段一样来自当前快照/观测 provider；模型声明与运行时事实
   必须可区分。
 - Entity/View 运行时统计由 `ResolvedSemanticRelation::statistics(observability,
