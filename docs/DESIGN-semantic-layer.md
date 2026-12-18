@@ -984,7 +984,12 @@ breaking 时返回 `semantic_compat` 拒绝激活（候选快照仍可 `activate
 `SemanticStorageAdapter` 另提供无需数据库驱动的参考存储：内容寻址不可变快照、每
 scope active/epoch 指针、写前 journal + 原子 rename 提交点与崩溃恢复、append-only
 审计；读取时重算内容 hash 防止篡改，同一声明目录在不同 scope 生成独立快照且激活
-隔离。breaking change 的迁移/upcast 计划生成与执行器仍为后续工作。
+隔离。breaking change 的迁移/upcast 计划生成（`build_migration_plan`）保持纯诊断；
+显式执行器位于 `dendro-semantic::migration`（`execute_migration`/
+`validate_migration_receipt`），要求逐 breaking step 的显式 `MigrationAction`
+（结构化 IR 表达式、无 raw SQL）并产出确定性记录与执行 receipt；
+`SqlMetaStore`/`SemanticStorageAdapter` 的 `*_with_migration` 激活入口以校验通过的
+receipt 解锁 breaking 激活，无 receipt 仍 `semantic_compat` fail-closed。
 
 ### 10.2 必须由实现/后续 Allium spec 强制的不变量
 
@@ -1050,14 +1055,12 @@ scope active/epoch 指针、写前 journal + 原子 rename 提交点与崩溃恢
 - 写入/DML policy 执行、字段脱敏/掩码与原生 RLS attestation 门禁/lowering 已实现
   （SELECT/DML read/write row policy、PG attested native_rls 下推、其余方言
   fail-closed）；RLS policy 审计矩阵仍属后续；
-- breaking-change 的显式 upcast/migration 执行器（`build_migration_plan` 计划生成与
-  诊断已实现，不执行 DDL/DML）；
 - 数据库元数据表适配层（由应用通过 `SqlMetaStore + SemanticSqlExecutor` 对接具体
   连接/事务）；无 driver 的参考存储、多 scope/tenant active 管理与审计及共享
   `dendro-semantic`/`dendro-cli` 命令已由 `dendro-semantic` 的
   `SemanticStorageAdapter` 实现（原生 RLS 部署 DDL 投影已由显式
   `RlsDeploymentPlan` + parser 渲染/executor 契约提供，仍不执行隐式 DDL）；
-- 语义 View/字段的独立显式物化/导出投影与数据迁移工具；
+- 语义 View/字段的独立显式物化/导出投影工具；
 - OQL/BO API 展开、draft、状态机、事务/级联删除策略（由 Aggregate 运行时规范另行定义）。
 
 后续实现任何一项时，先更新本设计或新增对应专项规范，再写测试；不得从实现反推改变
