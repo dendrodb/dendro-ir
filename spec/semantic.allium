@@ -570,6 +570,36 @@ entity ActionHandlerOutcome {
     payload: List<String>
 }
 
+entity StateDef {
+    name: String
+    terminal: Boolean
+}
+
+entity StateApprovalDef {
+    roles: List<String>
+    approvals_required: Integer
+    reject_to: String?
+}
+
+entity StateTransitionDef {
+    id: String
+    from: String
+    to: String
+    guard: SemanticExpr?
+    actions: List<String>
+    approval: StateApprovalDef?
+}
+
+entity StateMachineDef {
+    id: String
+    target: String
+    field: String
+    initial: String
+    states: List<StateDef>
+    transitions: List<StateTransitionDef>
+    provenance: List<String>
+}
+
 entity PackageDef {
     id: String
     version: String?
@@ -728,6 +758,28 @@ rule PinnedResolutionUsesCurrentPolicies {
     when: resolution: PinnedResolution.created
     ensures: resolution.current_policies_only = true and
         resolution.object_id != "" and resolution.snapshot_id != ""
+}
+
+rule StateMachineHasIdentityAndStates {
+    when: machine: StateMachineDef.created
+    ensures: machine.id != "" and machine.target != "" and machine.field != "" and
+        machine.initial != "" and machine.states.count >= 1 and
+        machine.transitions.count >= 0
+}
+
+rule StateTransitionCarriesStatesAndApproval {
+    when: transition: StateTransitionDef.created
+    ensures: transition.id != "" and transition.from != "" and transition.to != "" and
+        (transition.approval = null implies true) and
+        (transition.approval != null implies
+            transition.approval.roles.count >= 1 and
+            transition.approval.approvals_required >= 1)
+}
+
+rule StateApprovalCarriesRolesAndThreshold {
+    when: approval: StateApprovalDef.created
+    ensures: approval.roles.count >= 1 and approval.approvals_required >= 1 and
+        (approval.reject_to = null or approval.reject_to != "")
 }
 
 rule PackageHasStableIdentity {

@@ -2182,6 +2182,61 @@ pub trait ActionHandlerProvider: Send + Sync {
     fn invoke(&self, invocation: &ActionHandlerInvocation) -> MetaResult<ActionHandlerOutcome>;
 }
 
+/// One named state of a BO state machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StateDef {
+    pub name: String,
+    #[serde(default)]
+    pub terminal: bool,
+}
+
+fn default_approval_count() -> u32 {
+    1
+}
+
+/// Approval requirement attached to a state transition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StateApprovalDef {
+    #[serde(default)]
+    pub roles: Vec<String>,
+    #[serde(default = "default_approval_count")]
+    pub approvals_required: u32,
+    /// Optional state to move to when an approver rejects the request.
+    #[serde(default)]
+    pub reject_to: Option<String>,
+}
+
+/// One allowed state transition with optional guard, actions and approval gate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StateTransitionDef {
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    #[serde(default)]
+    pub guard: Option<SemanticExpr>,
+    #[serde(default)]
+    pub actions: Vec<String>,
+    #[serde(default)]
+    pub approval: Option<StateApprovalDef>,
+}
+
+/// Declarative BO state machine / approval flow bound to a target entity state
+/// field.  Runtime transition validation updates the field and records audit
+/// events; no physical DDL is implied.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StateMachineDef {
+    pub id: String,
+    pub target: String,
+    pub field: String,
+    pub initial: String,
+    #[serde(default)]
+    pub states: Vec<StateDef>,
+    #[serde(default)]
+    pub transitions: Vec<StateTransitionDef>,
+    #[serde(default)]
+    pub provenance: Vec<String>,
+}
+
 /// Business object / extension package manifest grouping semantic declarations
 /// and declaring package-owned extension tables, rules and actions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2383,6 +2438,8 @@ pub struct SemanticCatalogSnapshot {
     pub rules: BTreeMap<String, SemanticRuleDef>,
     #[serde(default)]
     pub actions: BTreeMap<String, SemanticActionDef>,
+    #[serde(default)]
+    pub state_machines: BTreeMap<String, StateMachineDef>,
     /// Provenance sources per semantic declaration id.
     #[serde(default)]
     pub provenance: BTreeMap<String, Vec<String>>,
@@ -2410,6 +2467,7 @@ impl Default for SemanticCatalogSnapshot {
             extension_tables: BTreeMap::new(),
             rules: BTreeMap::new(),
             actions: BTreeMap::new(),
+            state_machines: BTreeMap::new(),
             provenance: BTreeMap::new(),
         }
     }
@@ -2846,6 +2904,11 @@ impl SemanticCatalogSnapshot {
     pub fn rule(&self, reference: &str) -> Option<&SemanticRuleDef> {
         let id = reference.strip_prefix("rule:").unwrap_or(reference);
         self.rules.get(id)
+    }
+
+    pub fn state_machine(&self, reference: &str) -> Option<&StateMachineDef> {
+        self.state_machines
+            .get(reference.strip_prefix("state_machine:").unwrap_or(reference))
     }
 
     pub fn action(&self, reference: &str) -> Option<&SemanticActionDef> {

@@ -918,6 +918,13 @@ members:
   message?, actions[], provenance }`：target 指向 Entity/Aggregate/View；`when` 可选
   过滤，`condition` 是必须为真的结构化布尔 IR 表达式（false 为 violation），违反时
   按声明顺序触发 `actions`。
+- `StateMachineDef { id, target, field, initial, states: StateDef[], transitions:
+  StateTransitionDef[], provenance }` 声明 BO 状态机/审批流：`StateDef { name, terminal }`，
+  `StateTransitionDef { id, from, to, guard?, actions, approval? }`，
+  `StateApprovalDef { roles, approvals_required, reject_to? }`；guard 为结构化
+  `SemanticExpr`，actions 引用同目标 action；运行时转换校验状态/guard/终态，审批流
+  支持角色授权、重复审批拒绝、阈值通过后原子更新状态字段与拒绝转入 reject_to，
+  并生成审计事件；不产生物理 DDL。
 - `SemanticActionDef { id, target, when?, effect, provenance }`，`ActionEffect` 闭合（`reject` / `set_field` / `emit_event` / `invoke_handler`）。`invoke_handler`
   经结构化 `ActionHandlerInvocation { action_id, handler, target, object_id, input,
   record }` 调用运行时注入的 `ActionHandlerProvider`，返回
