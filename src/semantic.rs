@@ -1918,6 +1918,7 @@ pub struct DraftStoreStatus {
 /// Result of opening/recovering a persistent draft store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftStoreRecoveryReport {
+    pub policy: DraftStoreRecoveryPolicy,
     pub snapshot_id: String,
     pub store_revision: u64,
     pub active_draft_count: usize,

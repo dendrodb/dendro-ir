@@ -578,6 +578,7 @@ entity DraftStoreStatus {
 }
 
 entity DraftStoreRecoveryReport {
+    policy: DraftStoreRecoveryPolicy
     snapshot_id: String
     store_revision: Integer
     active_draft_count: Integer
@@ -779,7 +780,10 @@ rule DraftStoreStatusCountsAreConsistent {
 
 rule DraftStoreRecoveryReportIsExplicit {
     when: report: DraftStoreRecoveryReport.created
-    ensures: report.snapshot_id != "" and report.store_revision >= 0 and
+    ensures: report.snapshot_id != "" and
+        (report.policy = fail_on_snapshot_mismatch or
+         report.policy = discard_incompatible_drafts) and
+        report.store_revision >= 0 and
         report.active_draft_count >= 0 and report.terminal_draft_count >= 0 and
         report.committed_aggregate_count >= 0 and report.removed_temp_files >= 0 and
         (report.stale_lock_recovered = true or report.stale_lock_recovered = false) and
