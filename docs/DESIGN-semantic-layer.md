@@ -1016,6 +1016,25 @@ members:
   policy（allow 条件 C / deny 条件 NOT(C)，write 动作展开 insert/update/delete），
   semantic roles 直接映射 PG role（空为 PUBLIC）。DDL SQL lowering 由 dendro-parse
   渲染，执行经显式 executor 契约完成，不执行隐式 DDL。
+- 显式物化/导出投影契约：`SemanticMaterializationPlan { plan_version, plan_id,
+  plan_hash, snapshot_id, content_hash, dialect, target: MaterializationTarget
+  (entity|view|extension_table|field), physical_relation?, format:
+  MaterializationFormat (table|json|csv), refresh_policy:
+  MaterializationRefreshPolicy (manual|snapshot), columns: MaterializationColumn[],
+  query: MaterializationQuery, row_policies: MaterializationRowPolicy[],
+  snapshot_marker: MaterializationSnapshotMarker, audit: MaterializationAudit }`。
+  `plan_version = "dendro.materialization/v1"`，`plan_id = "mat_<plan_hash>"`，
+  plan hash 为排除 plan_id/plan_hash 后的 canonical JSON SHA-256；列记录
+  field_id/output_name/type/nullable/sensitive 与脱敏 provenance（masked/
+  mask_policy_id/mask: FieldMaskDef）；row_policies 携带适用 read 行策略 id/effect/
+  结构化 condition；snapshot_marker 固定 `__dendro_snapshot_id`/
+  `__dendro_content_hash` 标记列；audit 记录 roles/applied policy ids/mask policy
+  ids/source_relation。构建计划（`plan_materialization`）显式评估字段可见性、
+  sensitive allow、脱敏与行策略，native_rls 策略在无 SQL attestation 的通用物化中
+  fail-closed；计划生成/渲染/执行均非 sync/activate 副作用，只经显式 executor 执行
+  （SQL table 投影经 `SemanticTransaction` 包裹显式 DDL/DML；JSON/CSV 导出经显式
+  文件 executor 输出 artifact、`.meta.json` sidecar 与 `.audit.jsonl` 审计，支持
+  同 plan hash/snapshot 幂等重放与备份回滚）。
 
 ## 8. Policy 与字段/行权限
 

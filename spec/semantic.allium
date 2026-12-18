@@ -344,6 +344,70 @@ entity RlsDeploymentPlan {
     source_policy_ids: List<String>
 }
 
+value MaterializationRefreshPolicy { kind: manual | snapshot }
+
+value MaterializationFormat { kind: table | json | csv }
+
+entity MaterializationTarget {
+    kind: String
+    id: String?
+    entity: String?
+    field: String?
+}
+
+entity MaterializationColumn {
+    field_id: String
+    output_name: String
+    type_name: String
+    nullable: Boolean
+    sensitive: Boolean
+    masked: Boolean
+    mask_policy_id: String?
+    mask: FieldMaskDef?
+}
+
+entity MaterializationQuery {
+    source_object_id: String
+    source_entity_id: String?
+    fields: List<String>
+}
+
+entity MaterializationRowPolicy {
+    policy_id: String
+    effect: PolicyEffect
+    condition: SemanticExpr
+}
+
+entity MaterializationSnapshotMarker {
+    snapshot_id_column: String
+    content_hash_column: String
+}
+
+entity MaterializationAudit {
+    roles: List<String>
+    policy_ids: List<String>
+    mask_policy_ids: List<String>
+    source_relation: String?
+}
+
+entity SemanticMaterializationPlan {
+    plan_version: String
+    plan_id: String
+    plan_hash: String
+    snapshot_id: String
+    content_hash: String
+    dialect: String
+    target: MaterializationTarget
+    physical_relation: String?
+    format: MaterializationFormat
+    refresh_policy: MaterializationRefreshPolicy
+    columns: List<MaterializationColumn>
+    query: MaterializationQuery
+    row_policies: List<MaterializationRowPolicy>
+    snapshot_marker: MaterializationSnapshotMarker
+    audit: MaterializationAudit
+}
+
 entity FieldMaskDef {
     kind: String
     replacement: String?
@@ -1508,4 +1572,46 @@ rule OutboxEventCarriesAggregateProvenance {
     ensures: event.id != "" and event.aggregate_id != "" and
         event.root_record_key != "" and event.event_type != "" and
         event.revision >= 0 and event.snapshot_id != ""
+}
+
+rule MaterializationTargetIsSupported {
+    when: target: MaterializationTarget.created
+    ensures: (target.kind = "entity" or target.kind = "view" or
+              target.kind = "extension_table" or target.kind = "field") and
+        (target.id = null or target.id != "") and
+        (target.entity = null or target.entity != "") and
+        (target.field = null or target.field != "")
+}
+
+rule MaterializationColumnCarriesMappingAndMask {
+    when: column: MaterializationColumn.created
+    ensures: column.field_id != "" and column.output_name != "" and
+        (column.masked = true implies
+            column.mask_policy_id != null and column.mask != null) and
+        (column.masked = false implies column.mask_policy_id = null)
+}
+
+rule MaterializationRowPolicyIsStructured {
+    when: policy: MaterializationRowPolicy.created
+    ensures: policy.policy_id != "" and
+        (policy.effect = allow or policy.effect = deny)
+}
+
+rule MaterializationPlanIsExplicitAndHashed {
+    when: plan: SemanticMaterializationPlan.created
+    ensures: plan.plan_version != "" and plan.plan_id != "" and
+        plan.plan_hash != "" and plan.snapshot_id != "" and
+        plan.content_hash != "" and
+        (plan.target.kind = "entity" or plan.target.kind = "view" or
+         plan.target.kind = "extension_table" or plan.target.kind = "field") and
+        (plan.format = table or plan.format = json or plan.format = csv) and
+        (plan.refresh_policy = manual or plan.refresh_policy = snapshot) and
+        (plan.format = table implies plan.physical_relation != null) and
+        plan.columns.count >= 1 and plan.query.source_object_id != "" and
+        plan.query.fields.count = plan.columns.count and
+        plan.row_policies.count >= 0 and
+        plan.snapshot_marker.snapshot_id_column != "" and
+        plan.snapshot_marker.content_hash_column != "" and
+        plan.audit.roles.count >= 0 and plan.audit.policy_ids.count >= 0 and
+        plan.audit.mask_policy_ids.count >= 0
 }

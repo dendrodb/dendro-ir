@@ -1456,6 +1456,153 @@ pub struct RlsDeploymentPlan {
     pub source_policy_ids: Vec<String>,
 }
 
+/// Semantic materialization / export plan contract version.
+pub const MATERIALIZATION_PLAN_VERSION: &str = "dendro.materialization/v1";
+/// Export artifact envelope + sidecar metadata format version.
+pub const MATERIALIZATION_EXPORT_FORMAT_VERSION: &str = "dendro.materialization.export/v1";
+/// Default materialized-table / CSV snapshot marker columns.
+pub const MATERIALIZATION_SNAPSHOT_ID_COLUMN: &str = "__dendro_snapshot_id";
+pub const MATERIALIZATION_CONTENT_HASH_COLUMN: &str = "__dendro_content_hash";
+
+/// Refresh policy attached to an explicit materialization/export plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterializationRefreshPolicy {
+    /// Explicit caller-triggered refresh (executor still treats identical
+    /// plan hash/snapshot reruns as idempotent).
+    Manual,
+    /// Projection is pinned to the plan snapshot; reruns of the same plan
+    /// replay the snapshot marker without regenerating the artifact.
+    Snapshot,
+}
+
+/// Output format of a materialization/export projection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterializationFormat {
+    /// Explicit DDL/DML projection into a physical table via an executor.
+    Table,
+    /// Structured JSON export artifact.
+    Json,
+    /// RFC 4180 CSV export artifact (with snapshot marker columns).
+    Csv,
+}
+
+/// Semantic target of an explicit materialization/export projection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MaterializationTarget {
+    Entity { id: String },
+    View { id: String },
+    ExtensionTable { id: String },
+    Field { entity: String, field: String },
+}
+
+impl MaterializationTarget {
+    pub fn object_id(&self) -> String {
+        match self {
+            Self::Entity { id } => format!("entity:{id}"),
+            Self::View { id } => format!("view:{id}"),
+            Self::ExtensionTable { id } => format!("extension_table:{id}"),
+            Self::Field { entity, field } => format!("entity:{entity}#{field}"),
+        }
+    }
+
+    /// Source semantic object queried to produce projection rows.
+    pub fn query_source(&self) -> String {
+        match self {
+            Self::Entity { id } => format!("entity:{id}"),
+            Self::View { id } => format!("view:{id}"),
+            Self::ExtensionTable { id } => format!("extension_table:{id}"),
+            Self::Field { entity, .. } => format!("entity:{entity}"),
+        }
+    }
+}
+
+/// One projected column plus its applied masking provenance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaterializationColumn {
+    pub field_id: String,
+    pub output_name: String,
+    pub type_name: String,
+    #[serde(default)]
+    pub nullable: bool,
+    #[serde(default)]
+    pub sensitive: bool,
+    #[serde(default)]
+    pub masked: bool,
+    #[serde(default)]
+    pub mask_policy_id: Option<String>,
+    #[serde(default)]
+    pub mask: Option<FieldMaskDef>,
+}
+
+/// Structured source query metadata for a materialization/export plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaterializationQuery {
+    pub source_object_id: String,
+    #[serde(default)]
+    pub source_entity_id: Option<String>,
+    #[serde(default)]
+    pub fields: Vec<String>,
+}
+
+/// Applicable row policy embedded in a materialization plan so explicit
+/// exporters execute the same policy filters as query lowering.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MaterializationRowPolicy {
+    pub policy_id: String,
+    pub effect: PolicyEffect,
+    pub condition: SemanticExpr,
+}
+
+/// Snapshot version marker columns/literals carried by materialized outputs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaterializationSnapshotMarker {
+    pub snapshot_id_column: String,
+    pub content_hash_column: String,
+}
+
+/// Audit provenance recorded inside a materialization plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaterializationAudit {
+    #[serde(default)]
+    pub roles: Vec<String>,
+    #[serde(default)]
+    pub policy_ids: Vec<String>,
+    #[serde(default)]
+    pub mask_policy_ids: Vec<String>,
+    #[serde(default)]
+    pub source_relation: Option<String>,
+}
+
+/// Explicit view/field/extension-table materialization and export plan.
+///
+/// Building, rendering or executing this plan is never part of snapshot
+/// sync/activation; callers request it explicitly and run rendered SQL or
+/// export artifacts through an explicit executor.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SemanticMaterializationPlan {
+    pub plan_version: String,
+    pub plan_id: String,
+    pub plan_hash: String,
+    pub snapshot_id: String,
+    pub content_hash: String,
+    pub dialect: Dialect,
+    pub target: MaterializationTarget,
+    #[serde(default)]
+    pub physical_relation: Option<String>,
+    pub format: MaterializationFormat,
+    pub refresh_policy: MaterializationRefreshPolicy,
+    #[serde(default)]
+    pub columns: Vec<MaterializationColumn>,
+    pub query: MaterializationQuery,
+    #[serde(default)]
+    pub row_policies: Vec<MaterializationRowPolicy>,
+    pub snapshot_marker: MaterializationSnapshotMarker,
+    pub audit: MaterializationAudit,
+}
+
 /// Per-dialect native RLS capability matrix row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RlsLaneCapability {

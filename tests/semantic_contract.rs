@@ -2006,3 +2006,79 @@ fn rls_deployment_plan_contract_is_structured_and_roundtrips() {
     assert_eq!(RlsDeploymentMode::Permissive.as_str(), "permissive");
     assert_eq!(RlsDeploymentMode::Restrictive.as_str(), "restrictive");
 }
+
+#[test]
+fn materialization_plan_contract_is_structured_and_roundtrips() {
+    let target = MaterializationTarget::View {
+        id: "sales.order.view".into(),
+    };
+    assert_eq!(target.object_id(), "view:sales.order.view");
+    assert_eq!(target.query_source(), "view:sales.order.view");
+    assert_eq!(
+        MaterializationTarget::Field {
+            entity: "sales.order".into(),
+            field: "order_no".into()
+        }
+        .object_id(),
+        "entity:sales.order#order_no"
+    );
+    let plan = SemanticMaterializationPlan {
+        plan_version: MATERIALIZATION_PLAN_VERSION.into(),
+        plan_id: "mat_x".into(),
+        plan_hash: "x".into(),
+        snapshot_id: "snap_test".into(),
+        content_hash: "hash".into(),
+        dialect: Dialect::Pg,
+        target,
+        physical_relation: Some("public.orders_export".into()),
+        format: MaterializationFormat::Table,
+        refresh_policy: MaterializationRefreshPolicy::Snapshot,
+        columns: vec![MaterializationColumn {
+            field_id: "order_no".into(),
+            output_name: "order_no".into(),
+            type_name: "string(32)".into(),
+            nullable: false,
+            sensitive: true,
+            masked: true,
+            mask_policy_id: Some("mask.order_no".into()),
+            mask: Some(FieldMaskDef::Redact {
+                replacement: Some("***".into()),
+            }),
+        }],
+        query: MaterializationQuery {
+            source_object_id: "view:sales.order.view".into(),
+            source_entity_id: Some("sales.order".into()),
+            fields: vec!["order_no".into()],
+        },
+        row_policies: vec![MaterializationRowPolicy {
+            policy_id: "row.tenant".into(),
+            effect: PolicyEffect::Allow,
+            condition: SemanticExpr(serde_json::json!({
+                "op": "eq",
+                "args": [
+                    { "op": "field", "ref": "entity:sales.order#tenant_id" },
+                    { "op": "literal", "value": 42 }
+                ]
+            })),
+        }],
+        snapshot_marker: MaterializationSnapshotMarker {
+            snapshot_id_column: MATERIALIZATION_SNAPSHOT_ID_COLUMN.into(),
+            content_hash_column: MATERIALIZATION_CONTENT_HASH_COLUMN.into(),
+        },
+        audit: MaterializationAudit {
+            roles: vec!["clerk".into()],
+            policy_ids: vec!["mask.order_no".into(), "row.tenant".into()],
+            mask_policy_ids: vec!["mask.order_no".into()],
+            source_relation: Some("orders".into()),
+        },
+    };
+    let json = serde_json::to_string(&plan).expect("serialize materialization plan");
+    let decoded: SemanticMaterializationPlan =
+        serde_json::from_str(&json).expect("deserialize materialization plan");
+    assert_eq!(decoded, plan);
+    assert_eq!(MATERIALIZATION_PLAN_VERSION, "dendro.materialization/v1");
+    assert_eq!(
+        MATERIALIZATION_EXPORT_FORMAT_VERSION,
+        "dendro.materialization.export/v1"
+    );
+}
