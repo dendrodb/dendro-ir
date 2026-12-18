@@ -3,15 +3,15 @@
 // Source of truth: `crates/dendro-ir/capabilities/*.toml`.  Regenerate after
 // every capability change; `regen-caps --check` (run by the test suite) fails on drift.
 //
-// source_hash: 0x35cc31cd
-//   capabilities/duckdb-2.0.1.toml: 0x2e328baa
-//   capabilities/mysql-8.0.toml: 0xec29e496
-//   capabilities/pg-16.toml: 0x435baa6e
-//   capabilities/sqlite-3.50.toml: 0x71888910
+// source_hash: 0xac1cb6cf
+//   capabilities/duckdb-2.0.1.toml: 0x4e2d1865
+//   capabilities/mysql-8.0.toml: 0x89086a47
+//   capabilities/pg-16.toml: 0x51b1220d
+//   capabilities/sqlite-3.50.toml: 0x9b5f3eab
 
 use crate::caps::{Capability, LossKind, Support, TargetProfile};
 
-pub const SOURCE_HASH: u32 = 0x35cc31cd;
+pub const SOURCE_HASH: u32 = 0xac1cb6cf;
 
 // Layout is owned by the generator so `--check` can compare bytes exactly.
 #[rustfmt::skip]
@@ -50,6 +50,7 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "std.cast", support: Support::Native },
             Capability { op: "std.collection_aggregate", support: Support::Native },
             Capability { op: "std.collection_count", support: Support::Native },
+            Capability { op: "std.collection_predicate", support: Support::Native },
             Capability { op: "std.comment", support: Support::Native },
             Capability { op: "std.compare", support: Support::Native },
             Capability { op: "std.concat", support: Support::Native },
@@ -124,6 +125,7 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "std.cast", support: Support::Native },
             Capability { op: "std.collection_aggregate", support: Support::Native },
             Capability { op: "std.collection_count", support: Support::Native },
+            Capability { op: "std.collection_predicate", support: Support::Native },
             Capability { op: "std.comment", support: Support::Native },
             Capability { op: "std.compare", support: Support::Native },
             Capability { op: "std.concat", support: Support::Native },
@@ -198,6 +200,7 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "std.cast", support: Support::Native },
             Capability { op: "std.collection_aggregate", support: Support::Native },
             Capability { op: "std.collection_count", support: Support::Native },
+            Capability { op: "std.collection_predicate", support: Support::Native },
             Capability { op: "std.comment", support: Support::Native },
             Capability { op: "std.compare", support: Support::Native },
             Capability { op: "std.concat", support: Support::Native },
@@ -272,6 +275,7 @@ pub static TARGETS: &[TargetProfile] = &[
             Capability { op: "std.cast", support: Support::Native },
             Capability { op: "std.collection_aggregate", support: Support::Native },
             Capability { op: "std.collection_count", support: Support::Native },
+            Capability { op: "std.collection_predicate", support: Support::Native },
             Capability { op: "std.comment", support: Support::Native },
             Capability { op: "std.compare", support: Support::Native },
             Capability { op: "std.concat", support: Support::Native },

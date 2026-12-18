@@ -177,6 +177,11 @@ invariant CollectionCountHasParentKeys {
         op.operands.count >= 1
 }
 
+invariant CollectionPredicateHasParentKeys {
+    for op in Contract.operations where op.name = "std.collection_predicate":
+        op.operands.count >= 1
+}
+
 invariant CollectionAggregateHasParentKeys {
     for op in Contract.operations where op.name = "std.collection_aggregate":
         op.operands.count >= 1

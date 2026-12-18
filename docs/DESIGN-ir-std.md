@@ -33,7 +33,7 @@
 **硬约束**：`std.field` 必须接 relation；列引用不再是无源 `std.column`。
 关系值的列类型由 `!rel` 携带，verifier 才能检查列存在性与类型。
 
-## 2. std op 集合（62 个）
+## 2. std op 集合（63 个）
 
 ### 2.1 关系/结构
 
@@ -96,6 +96,7 @@ int 也可能是 text，`NULL` 没有类型）。`types` 是按列顺序的逗�
 | `std.json_get` | `!scalar`, `!scalar` | `!scalar` | —（受限点分 JSON 路径） |
 | `std.search` | variadic `!scalar` | `!bool` | `query`（结构化文本）, `language?`（默认 `simple`）；PG `to_tsvector @@ plainto_tsquery` / MySQL `MATCH ... AGAINST`，SQLite/DuckDB capability unsupported 且 emit fail-closed |
 | `std.collection_count` | variadic parent-key `!scalar` | `!scalar` | `relation`, `alias`, `member_columns: List<str>`；关联 aggregate member collection 的 correlated `COUNT(*)` |
+| `std.collection_predicate` | variadic parent-key `!scalar` | `!bool` | `quantifier` (`any|all`), `operator`, `field`, `literal_kind`, `literal_value?` + `hop.*`/`member.*` join attrs；关联 collection 的 correlated `EXISTS`/`NOT EXISTS` 结构化比较谓词（无 raw SQL） |
 
 ### 2.3 DML / 终结符
 
@@ -239,7 +240,7 @@ pretty form 由 `assemblyFormat` 生成 printer；canonical 仍是 generic。
 
 ## 8. 实施状态
 
-- `tools/tblgen/std.td`：62 个 std op，已由 `llvm-tblgen` 解析（含 `std.search`、`std.collection_aggregate`、`std.derived_aggregate`）。
+- `tools/tblgen/std.td`：63 个 std op，已由 `llvm-tblgen` 解析（含 `std.collection_predicate`、`std.search`、`std.collection_aggregate`、`std.derived_aggregate`）。
 - `tools/tblgen/fixtures/std.json`：JSON 快照。
 - `src/schema_std_gen.rs`：`dendro-ir` 后端生成并编译（含 `std.comment`/`std.encoding_style`/`std.syntax_node`/`std.syntax_token`/
   `std.neg`/`std.pos`）；能力表 `capabilities/*.toml` 注册 native。

@@ -290,6 +290,19 @@ def DerivedAggregate : Std_Op<"derived_aggregate", [Pure]> {
   let assemblyFormat = "attr-dict `:` type($result)";
 }
 
+def CollectionPredicate : Std_Op<"collection_predicate", [Pure]> {
+  // Correlated EXISTS / NOT EXISTS predicate over an owned aggregate member
+  // collection.  `keys` are outer parent-key expressions paired positionally
+  // with the member join columns carried in `member.*` / `hop.*` attrs;
+  // `quantifier` is any|all, and `field`/`operator`/`literal_kind`/
+  // `literal_value` encode a structured member comparison (never raw SQL).
+  let arguments = (ins Variadic<Scalar>:$keys, StrAttr:$quantifier,
+                    StrAttr:$operator, StrAttr:$field,
+                    StrAttr:$literal_kind, OptionalAttr<StrAttr>:$literal_value);
+  let results = (outs Bool:$result);
+  let assemblyFormat = "$keys attr-dict `:` type($result)";
+}
+
 def Like : Std_Op<"like", [Pure]> {
   let arguments = (ins Scalar:$input, Scalar:$pattern, BoolAttr:$negated,
                     StrAttr:$escape);
