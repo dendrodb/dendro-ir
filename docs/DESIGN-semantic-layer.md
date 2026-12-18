@@ -1210,7 +1210,9 @@ receipt 解锁 breaking 激活，无 receipt 仍 `semantic_compat` fail-closed�
   `dendro-semantic`/`dendro-cli` 命令已由 `dendro-semantic` 的
   `SemanticStorageAdapter` 实现（原生 RLS 部署 DDL 投影已由显式
   `RlsDeploymentPlan` + parser 渲染/executor 契约提供，仍不执行隐式 DDL）；
-- 语义 View/字段的独立显式物化/导出投影工具；
+- 显式 View/字段/扩展表物化与导出投影的 IR 契约（`SemanticMaterializationPlan`）及
+  参考 SQL 渲染/显式事务执行/JSON-CSV 原子文件导出与回滚契约已实现；真实数据库或
+  对象存储执行仍由应用通过显式 executor 注入，编译/sync/activate 绝不隐式执行；
 - OQL/BO API 展开、draft、状态机、事务/级联删除策略（由 Aggregate 运行时规范另行定义）。
 
 后续实现任何一项时，先更新本设计或新增对应专项规范，再写测试；不得从实现反推改变
