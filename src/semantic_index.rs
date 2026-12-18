@@ -17,7 +17,10 @@ use crate::meta::{
     ConstraintProvenance, IndexMethod, MetaProvider, MetaResult, MetadataSnapshot, RelationMetadata,
     TableDef, TableName,
 };
-use crate::semantic::{BindingDef, BindingFieldDef, SemanticCatalogSnapshot, SemanticFieldDef, SemanticIndexHint};
+use crate::semantic::{
+    BindingDef, BindingFieldDef, SemanticCatalogSnapshot, SemanticFieldDef, SemanticIndexHint,
+    SemanticScopeContext,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhysicalIndexProvenance {
@@ -274,13 +277,13 @@ fn view_from_table(name: &TableName, table: &TableDef) -> RelationIndexView {
 fn resolve_entity_hints<F>(
     snapshot: &SemanticCatalogSnapshot,
     entity_id: &str,
-    dialect: Dialect,
+    scope: &SemanticScopeContext,
     mut lookup: F,
 ) -> MetaResult<Vec<IndexHintProvenance>>
 where
     F: FnMut(&TableName) -> MetaResult<Option<RelationIndexView>>,
 {
-    let binding = snapshot.binding_for_entity(entity_id, dialect)?;
+    let binding = snapshot.binding_for_entity_in_scope(entity_id, scope)?;
     let relation_view = match binding {
         Some(binding) => lookup(&binding.relation_table_name())?,
         None => None,
@@ -299,8 +302,8 @@ where
             };
             let Some(binding) = binding else {
                 issues.push(format!(
-                    "entity `{entity_id}` has no binding for dialect {}",
-                    dialect.name()
+                    "entity `{entity_id}` has no binding for scope {}",
+                    scope.describe()
                 ));
                 break;
             };
@@ -425,7 +428,8 @@ pub fn resolve_index_hints(
 ) -> MetaResult<Vec<IndexHintProvenance>> {
     let mut out = Vec::new();
     for entity_id in snapshot.entities.keys() {
-        let mut entity_hints = resolve_entity_hints(snapshot, entity_id, dialect, |relation| {
+        let scope = SemanticScopeContext::new(dialect);
+        let mut entity_hints = resolve_entity_hints(snapshot, entity_id, &scope, |relation| {
             Ok(find_relation(metadata, relation).map(view_from_relation))
         })?;
         out.append(&mut entity_hints);
@@ -463,10 +467,25 @@ pub fn resolve_entity_index_hints_from_provider(
     dialect: Dialect,
     provider: &dyn MetaProvider,
 ) -> MetaResult<Vec<IndexHintProvenance>> {
+    resolve_entity_index_hints_in_scope_from_provider(
+        snapshot,
+        entity_id,
+        &SemanticScopeContext::new(dialect),
+        provider,
+    )
+}
+
+/// Scope-aware index-hint resolution for one entity.
+pub fn resolve_entity_index_hints_in_scope_from_provider(
+    snapshot: &SemanticCatalogSnapshot,
+    entity_id: &str,
+    scope: &SemanticScopeContext,
+    provider: &dyn MetaProvider,
+) -> MetaResult<Vec<IndexHintProvenance>> {
     if !snapshot.entities.contains_key(entity_id) {
         return Ok(Vec::new());
     }
-    let mut out = resolve_entity_hints(snapshot, entity_id, dialect, |relation| {
+    let mut out = resolve_entity_hints(snapshot, entity_id, scope, |relation| {
         lookup_provider_relation(provider, relation)
     })?;
     out.sort_by(|a, b| {

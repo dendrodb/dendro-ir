@@ -20,8 +20,9 @@ use crate::feedback::StatsFreshness;
 use crate::meta::{MetaError, MetaResult, ObjectName, TableName};
 use crate::observe::{ObservabilityProvider, RelationObservation};
 pub use crate::semantic_index::{
-    resolve_entity_index_hints_from_provider, resolve_index_hints, resolve_index_hints_from_provider,
-    rewrite_safe_indexes, IndexHintProvenance, PhysicalIndexProvenance,
+    resolve_entity_index_hints_from_provider, resolve_entity_index_hints_in_scope_from_provider,
+    resolve_index_hints, resolve_index_hints_from_provider, rewrite_safe_indexes,
+    IndexHintProvenance, PhysicalIndexProvenance,
 };
 
 pub const SEMANTIC_API_VERSION: &str = "dendro.semantic/v1";
@@ -518,6 +519,90 @@ pub struct BindingScope {
     pub deployment: Option<String>,
     #[serde(default)]
     pub tenant: Option<String>,
+}
+
+impl BindingScope {
+    /// True when this binding scope applies to the runtime query scope.
+    /// Runtime constraints must satisfy every declared binding constraint;
+    /// a deployment/tenant-specific binding never matches a runtime scope that
+    /// did not supply the corresponding dimension.
+    pub fn matches_scope(&self, scope: &SemanticScopeContext) -> bool {
+        let dialect_ok = self
+            .dialect
+            .is_none_or(|binding_dialect| binding_dialect == scope.dialect);
+        let deployment_ok = match (&self.deployment, &scope.deployment) {
+            (None, _) => true,
+            (Some(expected), Some(actual)) => expected == actual,
+            (Some(_), None) => false,
+        };
+        let tenant_ok = match (&self.tenant, &scope.tenant) {
+            (None, _) => true,
+            (Some(expected), Some(actual)) => expected == actual,
+            (Some(_), None) => false,
+        };
+        dialect_ok && deployment_ok && tenant_ok
+    }
+
+    /// Number of declared scope constraints (dialect/deployment/tenant).
+    pub fn specificity(&self) -> u8 {
+        u8::from(self.dialect.is_some())
+            + u8::from(self.deployment.is_some())
+            + u8::from(self.tenant.is_some())
+    }
+}
+
+/// Runtime resolution scope used to choose scoped bindings and providers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SemanticScopeContext {
+    #[serde(default = "default_scope_dialect")]
+    pub dialect: Dialect,
+    #[serde(default)]
+    pub deployment: Option<String>,
+    #[serde(default)]
+    pub tenant: Option<String>,
+}
+
+fn default_scope_dialect() -> Dialect {
+    Dialect::Pg
+}
+
+impl SemanticScopeContext {
+    pub fn new(dialect: Dialect) -> Self {
+        Self {
+            dialect,
+            deployment: None,
+            tenant: None,
+        }
+    }
+
+    pub fn with_deployment(mut self, deployment: impl Into<String>) -> Self {
+        self.deployment = Some(deployment.into());
+        self
+    }
+
+    pub fn with_tenant(mut self, tenant: impl Into<String>) -> Self {
+        self.tenant = Some(tenant.into());
+        self
+    }
+
+    pub fn missing_binding_label(&self) -> String {
+        if self.deployment.is_none() && self.tenant.is_none() {
+            format!("dialect {}", self.dialect.name())
+        } else {
+            format!("scope {}", self.describe())
+        }
+    }
+
+    pub fn describe(&self) -> String {
+        let mut text = self.dialect.name().to_string();
+        if let Some(deployment) = &self.deployment {
+            text.push_str(&format!("/deployment={deployment}"));
+        }
+        if let Some(tenant) = &self.tenant {
+            text.push_str(&format!("/tenant={tenant}"));
+        }
+        text
+    }
 }
 
 /// Join kind used by a Binding extension-table join plan.
@@ -2164,6 +2249,9 @@ pub struct ResolvedSemanticRelation {
     pub collections: Vec<ResolvedSemanticCollection>,
     #[serde(default)]
     pub field_groups: Vec<ResolvedFieldGroup>,
+    /// Binding scope that matched this resolution (dialect/deployment/tenant).
+    #[serde(default)]
+    pub binding_scope: Option<BindingScope>,
     /// Policies attached to the resolved resource (entity/view/root aggregate)
     /// evaluated by binder/lowering for field visibility and row filtering.
     #[serde(default)]
@@ -2579,26 +2667,40 @@ impl SemanticCatalogSnapshot {
         entity_id: &str,
         dialect: Dialect,
     ) -> MetaResult<Option<&BindingDef>> {
+        self.binding_for_entity_in_scope(entity_id, &SemanticScopeContext::new(dialect))
+    }
+
+    /// Resolve the single most-specific binding matching the runtime scope.
+    /// Higher specificity (dialect/deployment/tenant constraints) wins; ties at
+    /// the highest specificity are ambiguous and fail closed.
+    pub fn binding_for_entity_in_scope(
+        &self,
+        entity_id: &str,
+        scope: &SemanticScopeContext,
+    ) -> MetaResult<Option<&BindingDef>> {
         let target = format!("entity:{}", bare_entity_id(entity_id));
-        let mut exact = Vec::new();
-        let mut wildcard = Vec::new();
-        for binding in self.bindings.values() {
-            if binding.target != target {
-                continue;
-            }
-            match binding.scope.dialect {
-                Some(scope_dialect) if scope_dialect == dialect => exact.push(binding),
-                None => wildcard.push(binding),
-                Some(_) => {}
-            }
+        let candidates: Vec<&BindingDef> = self
+            .bindings
+            .values()
+            .filter(|binding| binding.target == target && binding.scope.matches_scope(scope))
+            .collect();
+        if candidates.is_empty() {
+            return Ok(None);
         }
-        let candidates = if !exact.is_empty() { exact } else { wildcard };
-        match candidates.as_slice() {
-            [] => Ok(None),
+        let max_specificity = candidates
+            .iter()
+            .map(|binding| binding.scope.specificity())
+            .max()
+            .unwrap_or(0);
+        let top: Vec<&BindingDef> = candidates
+            .into_iter()
+            .filter(|binding| binding.scope.specificity() == max_specificity)
+            .collect();
+        match top.as_slice() {
             [one] => Ok(Some(*one)),
             many => Err(MetaError::new(format!(
-                "ambiguous semantic bindings for {target} dialect {}: {}",
-                dialect.name(),
+                "ambiguous semantic bindings for {target} in scope {}: {}",
+                scope.describe(),
                 many.iter()
                     .map(|binding| binding.id.as_str())
                     .collect::<Vec<_>>()
@@ -2898,13 +3000,13 @@ impl SemanticCatalogSnapshot {
     fn resolve_entity_relation(
         &self,
         entity: &EntityDef,
-        dialect: Dialect,
+        scope: &SemanticScopeContext,
         object_id: String,
         object_kind: SemanticObjectKind,
         logical_name: String,
         all_columns: bool,
     ) -> MetaResult<Option<ResolvedSemanticRelation>> {
-        let Some(binding) = self.binding_for_entity(&entity.id, dialect)? else {
+        let Some(binding) = self.binding_for_entity_in_scope(&entity.id, scope)? else {
             return Ok(None);
         };
         let mut columns = Vec::new();
@@ -3058,6 +3160,7 @@ impl SemanticCatalogSnapshot {
             columns,
             collections: Vec::new(),
             field_groups: self.resolved_field_groups_for_target(&entity.entity_ref()),
+            binding_scope: Some(binding.scope.clone()),
             policies,
             versioning: entity.versioning,
         }))
@@ -3102,7 +3205,7 @@ impl SemanticCatalogSnapshot {
         member: &AggregateMemberDef,
         parent_entity_id: &str,
         parent_binding: &BindingDef,
-        dialect: Dialect,
+        scope: &SemanticScopeContext,
     ) -> MetaResult<ResolvedCollectionHop> {
         let member_entity_id = member
             .entity
@@ -3113,10 +3216,10 @@ impl SemanticCatalogSnapshot {
                 "collection `{label}` member entity `{member_entity_id}` does not exist"
             )));
         }
-        let Some(member_binding) = self.binding_for_entity(member_entity_id, dialect)? else {
+        let Some(member_binding) = self.binding_for_entity_in_scope(member_entity_id, scope)? else {
             return Err(MetaError::new(format!(
-                "collection `{label}` member entity `{member_entity_id}` has no binding for dialect {}",
-                dialect.name()
+                "collection `{label}` member entity `{member_entity_id}` has no binding for {}",
+                scope.missing_binding_label()
             )));
         };
         if member.join.member_fields.is_empty()
@@ -3265,7 +3368,7 @@ impl SemanticCatalogSnapshot {
         &self,
         view: &ViewDef,
         root_entity: &EntityDef,
-        dialect: Dialect,
+        scope: &SemanticScopeContext,
     ) -> MetaResult<Vec<ResolvedSemanticCollection>> {
         fn collect_names(value: &serde_json::Value, out: &mut BTreeSet<String>) {
             let Some(obj) = value.as_object() else {
@@ -3380,12 +3483,12 @@ impl SemanticCatalogSnapshot {
             return Ok(Vec::new());
         }
         let root_binding = self
-            .binding_for_entity(root_id, dialect)?
+            .binding_for_entity_in_scope(root_id, scope)?
             .ok_or_else(|| {
                 MetaError::new(format!(
-                    "view `{}` aggregate root `{root_id}` has no binding for dialect {}",
+                    "view `{}` aggregate root `{root_id}` has no binding for {}",
                     view.id,
-                    dialect.name()
+                    scope.missing_binding_label()
                 ))
             })?;
         let mut out = Vec::new();
@@ -3446,11 +3549,11 @@ impl SemanticCatalogSnapshot {
                 let parent_binding = if index == 0 {
                     root_binding
                 } else {
-                    self.binding_for_entity(&parent_entity_id, dialect)?
+                    self.binding_for_entity_in_scope(&parent_entity_id, scope)?
                         .ok_or_else(|| {
                             MetaError::new(format!(
-                                "collection `{name}` parent entity `{parent_entity_id}` has no binding for dialect {}",
-                                dialect.name()
+                                "collection `{name}` parent entity `{parent_entity_id}` has no binding for {}",
+                                scope.missing_binding_label()
                             ))
                         })?
                 };
@@ -3459,7 +3562,7 @@ impl SemanticCatalogSnapshot {
                     hop_member,
                     &parent_entity_id,
                     parent_binding,
-                    dialect,
+                    scope,
                 )?);
             }
             let final_hop = hops
@@ -3472,11 +3575,11 @@ impl SemanticCatalogSnapshot {
                 .unwrap_or(&final_hop.member_entity)
                 .to_string();
             let member_binding = self
-                .binding_for_entity(&member_entity_id, dialect)?
+                .binding_for_entity_in_scope(&member_entity_id, scope)?
                 .ok_or_else(|| {
                     MetaError::new(format!(
-                        "collection `{name}` member entity `{member_entity_id}` has no binding for dialect {}",
-                        dialect.name()
+                        "collection `{name}` member entity `{member_entity_id}` has no binding for {}",
+                        scope.missing_binding_label()
                     ))
                 })?;
             let mut columns = Vec::new();
@@ -3529,6 +3632,16 @@ impl SemanticCatalogSnapshot {
         name: &str,
         dialect: Dialect,
     ) -> MetaResult<Option<ResolvedSemanticRelation>> {
+        self.resolve_relation_in_scope(name, &SemanticScopeContext::new(dialect))
+    }
+
+    /// Resolve an Entity/View using a runtime binding scope
+    /// (dialect + optional deployment/tenant).
+    pub fn resolve_relation_in_scope(
+        &self,
+        name: &str,
+        scope: &SemanticScopeContext,
+    ) -> MetaResult<Option<ResolvedSemanticRelation>> {
         let query = name.trim();
         if query.is_empty() {
             return Ok(None);
@@ -3552,7 +3665,7 @@ impl SemanticCatalogSnapshot {
         if let Some(entity) = entity_matches.first() {
             let resolution = self.resolve_entity_relation(
                 entity,
-                dialect,
+                scope,
                 entity.entity_ref(),
                 SemanticObjectKind::Entity,
                 entity.id.clone(),
@@ -3561,9 +3674,9 @@ impl SemanticCatalogSnapshot {
             return match resolution {
                 Some(resolution) => Ok(Some(resolution)),
                 None => Err(MetaError::new(format!(
-                    "semantic entity `{}` has no binding for dialect {}",
+                    "semantic entity `{}` has no binding for {}",
                     entity.id,
-                    dialect.name()
+                    scope.missing_binding_label()
                 ))),
             };
         }
@@ -3603,7 +3716,7 @@ impl SemanticCatalogSnapshot {
             };
             let resolution = self.resolve_entity_relation(
                 target_entity,
-                dialect,
+                scope,
                 view.view_ref(),
                 SemanticObjectKind::View,
                 view.id.clone(),
@@ -3611,15 +3724,15 @@ impl SemanticCatalogSnapshot {
             )?;
             let Some(mut resolved) = resolution else {
                 return Err(MetaError::new(format!(
-                    "semantic view `{}` target entity `{}` has no binding for dialect {}",
+                    "semantic view `{}` target entity `{}` has no binding for {}",
                     view.id,
                     target_entity.id,
-                    dialect.name()
+                    scope.missing_binding_label()
                 )));
             };
             // Resolve collections first so `<collection>.*` and
             // `<collection>.<field>` selections can expand joined columns.
-            resolved.collections = self.resolve_view_collections(view, target_entity, dialect)?;
+            resolved.collections = self.resolve_view_collections(view, target_entity, scope)?;
             let mut view_groups = resolved.field_groups.clone();
             view_groups.extend(self.resolved_field_groups_for_target(&view.view_ref()));
             resolved.field_groups = view_groups;
@@ -3918,7 +4031,21 @@ impl SemanticCatalogSnapshot {
         dialect: Dialect,
         policy_snapshot: &SemanticCatalogSnapshot,
     ) -> MetaResult<Option<ResolvedSemanticRelation>> {
-        let Some(mut resolved) = self.resolve_relation(name, dialect)? else {
+        self.resolve_relation_in_scope_with_policy_snapshot(
+            name,
+            &SemanticScopeContext::new(dialect),
+            policy_snapshot,
+        )
+    }
+
+    /// Scope-aware pinned/historical resolution with current-policy overlay.
+    pub fn resolve_relation_in_scope_with_policy_snapshot(
+        &self,
+        name: &str,
+        scope: &SemanticScopeContext,
+        policy_snapshot: &SemanticCatalogSnapshot,
+    ) -> MetaResult<Option<ResolvedSemanticRelation>> {
+        let Some(mut resolved) = self.resolve_relation_in_scope(name, scope)? else {
             return Ok(None);
         };
         let mut resources = BTreeSet::new();
@@ -4119,6 +4246,18 @@ pub trait SemanticProvider: Send + Sync {
     ) -> MetaResult<Option<ResolvedSemanticRelation>> {
         match self.active_snapshot()? {
             Some(snapshot) => snapshot.resolve_relation(name, dialect),
+            None => Ok(None),
+        }
+    }
+
+    /// Resolve with a runtime binding scope (dialect/deployment/tenant).
+    fn resolve_relation_in_scope(
+        &self,
+        name: &str,
+        scope: &SemanticScopeContext,
+    ) -> MetaResult<Option<ResolvedSemanticRelation>> {
+        match self.active_snapshot()? {
+            Some(snapshot) => snapshot.resolve_relation_in_scope(name, scope),
             None => Ok(None),
         }
     }

@@ -165,6 +165,12 @@ entity BindingScope {
     tenant: String?
 }
 
+entity SemanticScopeContext {
+    dialect: String
+    deployment: String?
+    tenant: String?
+}
+
 value BindingJoinKind { kind: left | inner }
 
 entity BindingJoinColumnPair {
@@ -434,6 +440,7 @@ entity ResolvedSemanticRelation {
     collections: List<ResolvedSemanticCollection>
     policies: List<PolicyDef>
     versioning: RecordVersioning
+    binding_scope: BindingScope?
 }
 
 value DraftStatus { kind: open | validated | committed | discarded }
@@ -1066,4 +1073,18 @@ rule ExtensionFieldGroupIsNonEmpty {
 rule ResolvedFieldGroupCarriesExtensionIdentity {
     when: group: ResolvedFieldGroup.created
     ensures: group.extension_id != "" and group.id != "" and group.fields.count >= 1
+}
+
+rule SemanticScopeContextIsConcrete {
+    when: scope: SemanticScopeContext.created
+    ensures: scope.dialect != "" and
+        (scope.deployment = null or scope.deployment != "") and
+        (scope.tenant = null or scope.tenant != "")
+}
+
+rule BindingScopeOnlyMatchesDeclaredConstraints {
+    when: scope: BindingScope.created
+    ensures: (scope.dialect = null or scope.dialect != "") and
+        (scope.deployment = null or scope.deployment != "") and
+        (scope.tenant = null or scope.tenant != "")
 }

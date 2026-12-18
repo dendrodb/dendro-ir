@@ -590,6 +590,9 @@ pub struct RewriteContext<'a> {
     pub meta: &'a dyn MetaProvider,
     pub observability: Option<&'a dyn ObservabilityProvider>,
     pub semantic: Option<&'a dyn crate::semantic::SemanticProvider>,
+    /// Optional runtime binding scope (dialect/deployment/tenant) for
+    /// selecting scoped semantic bindings.
+    pub scope: Option<&'a crate::semantic::SemanticScopeContext>,
     /// Optional runtime caller roles for semantic policy field/row decisions.
     pub access: Option<&'a crate::semantic::SemanticAccessContext>,
     /// Explicit database-native RLS attestation supplied by the runtime /
@@ -607,6 +610,7 @@ impl<'a> RewriteContext<'a> {
             meta,
             observability: None,
             semantic: None,
+            scope: None,
             access: None,
             native_rls_attestation: None,
             stats_staleness_threshold: DEFAULT_STATS_STALENESS_THRESHOLD,
@@ -621,6 +625,7 @@ impl<'a> RewriteContext<'a> {
             meta,
             observability: Some(observability),
             semantic: None,
+            scope: None,
             access: None,
             native_rls_attestation: None,
             stats_staleness_threshold: DEFAULT_STATS_STALENESS_THRESHOLD,
@@ -635,6 +640,7 @@ impl<'a> RewriteContext<'a> {
             meta,
             observability: None,
             semantic: Some(semantic),
+            scope: None,
             access: None,
             native_rls_attestation: None,
             stats_staleness_threshold: DEFAULT_STATS_STALENESS_THRESHOLD,
@@ -650,6 +656,7 @@ impl<'a> RewriteContext<'a> {
             meta,
             observability: Some(observability),
             semantic: Some(semantic),
+            scope: None,
             access: None,
             native_rls_attestation: None,
             stats_staleness_threshold: DEFAULT_STATS_STALENESS_THRESHOLD,
@@ -661,6 +668,14 @@ impl<'a> RewriteContext<'a> {
         semantic: &'a dyn crate::semantic::SemanticProvider,
     ) -> Self {
         self.semantic = Some(semantic);
+        self
+    }
+
+    pub fn with_scope(
+        mut self,
+        scope: &'a crate::semantic::SemanticScopeContext,
+    ) -> Self {
+        self.scope = Some(scope);
         self
     }
 
